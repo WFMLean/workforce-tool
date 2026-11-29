@@ -2921,7 +2921,7 @@ function shiftsPill() {
     : `<button class="pill ok" ${go}><i></i>Shifts in sync</button>`;
 }
 /* accounts whose people have not arrived from Teams yet: their numbers would read 0, so data pages say "loading" instead */
-const DATA_PAGES = ['overview','live','schedule','builder','shiftchk','schaudit','allocation','whatif','adherence','abs','ot','planvs','roster'];
+const DATA_PAGES = ['overview','live','schedule','builder','shiftchk','schaudit','allocation','whatif','dailyout','adherence','abs','ot','planvs','roster'];
 const waitingAccs = () => W.ACCOUNTS.filter(a => inScope(a.id) && (S.acc === 'all' || S.acc === a.id) && (DB.teams || {})[a.id]?.st === 'loading' && !W.AG.some(x => x.acc === a.id && x.cap));
 const shownAccs = () => W.ACCOUNTS.filter(a => inScope(a.id) && (S.acc === 'all' || S.acc === a.id) && ((DB.teams || {})[a.id] || W.AG.some(x => x.acc === a.id)));
 function loadingGate() {
