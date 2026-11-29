@@ -1041,7 +1041,7 @@ function setDisplayZone(zone) {
 }
 const lastClockDay = () => [...LOGIN_COVER].map(k => k.split('|')[1]).sort().pop() || '';
 /* imported logins (ACD / phone-system export). Once a file covers an account + date it replaces the sample data. */
-const LOGIN_DATA = {}, LOGIN_COVER = new Set(), LOGIN_IMPORTS = [];
+const LOGIN_DATA = {}, LOGIN_META = {}, LOGIN_COVER = new Set(), LOGIN_IMPORTS = [];
 const nameKey = t => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, ' ').trim();
 function importLogins(rows, file) {             // rows: {id?, email?, name?, start: Date, end: Date|null}
   const byE = {}, byN = {}; AG.forEach(a => { byE[a.email.toLowerCase()] = a; byN[nameKey(a.name)] = a; });
@@ -1369,25 +1369,31 @@ function dailyOut(d, f = {}) {
     const day = d || accountClock(a).day, s = sched(a, day);
     if (!s.working) return;
     out.scheduled++;
-    const reason = s.absence?.reason || '', rc = RCFG[reason] || {}, segments = workSegments(s,s.e);
+    const reason = s.absence?.reason || '', rc = RCFG[reason] || {}, segments = workSegments(s,s.e), ses=logins(a,day).slice().sort((x,y)=>x.i-y.i);
     let status;
     if (fullOff(s) || !segments.length) status = 'leave';
     else {
-      const start = segments[0][0], lim = limitFor(day,a), ses = logins(a,day);
-      if (ses.length) { out.present++; return; }
-      if (lim < start + CFG.grace) { out.upcoming++; return; }
+      const start = segments[0][0], lim = limitFor(day,a);
+      if (ses.length) status='present';
+      else if (lim < start + CFG.grace) status='upcoming';
       // An account/day marker may come from just one person in a partial file.
       // Only an explicit person/day record (including a verified empty session list)
       // supports a no-login finding for a real employee.
-      if (!loginKnown(a,day) || a.real && !Object.prototype.hasOwnProperty.call(LOGIN_DATA,kOf(a.id,day))) status = 'missing';
+      else if (!loginKnown(a,day) || a.real && !Object.prototype.hasOwnProperty.call(LOGIN_DATA,kOf(a.id,day))) status = 'missing';
       else status = lim >= s.e ? 'absent' : 'waiting';
     }
     out[status]++;
     if (status === 'absent' || status === 'waiting') out.noLogin++;
+    const when=m=>addD(day,Math.floor(m/1440))+' '+hm(m), merged=[];
+    ses.forEach(x=>{const last=merged[merged.length-1];if(last&&x.i<=last[1])last[1]=Math.max(last[1],x.o);else merged.push([x.i,x.o]);});
+    const first=ses.length?ses[0].i:null, last=ses.length?ses.reduce((a,b)=>b.o>a.o?b:a):null, meta=LOGIN_META[kOf(a.id,day)]||{};
+    const warning=reason&&ses.some(x=>(fullOff(s)?[[s.s,s.e]]:s.absence?.win||[]).some(([b,e])=>Math.min(x.o,e)>Math.max(x.i,b)))?'Login overlaps recorded leave · review':'';
     out.rows.push({ a, d:day, s, shift:s.code, zone:zoneOf(a), status, reason,
+      actualLogin:first==null?'':when(first),actualLogout:last?(last.open?'Still logged in':when(last.o)):'',loggedMinutes:merged.reduce((n,[b,e])=>n+Math.max(0,e-b),0),afterStartMinutes:first==null?null:Math.max(0,first-s.s),
+      attendanceSource:meta.source||(ses.length?'Imported attendance record':''),attendanceImportedAt:meta.importedAt||'',attendanceWarning:warning,
       category:reason ? (rc.rest ? 'Rest day' : RTYPE[reason] === 'planned' ? 'Planned leave' : RTYPE[reason] === 'unplanned' ? 'Unplanned absence' : 'Unclassified reason') : '',
       minutes:Math.max(0,s.e-s.s), partial:!!(s.absence && !fullOff(s)),
-      label:({ absent:'Shift ended · no login recorded', waiting:'Not logged in yet · shift in progress', missing:'Attendance data unavailable · not counted as absent', leave:'Recorded leave / non-working reason' })[status] });
+      label:({ present:last?.open?'Logged in':'Login recorded · logged out', upcoming:'Starts later / within grace', absent:'Shift ended · no login recorded', waiting:'Not logged in yet · shift in progress', missing:'Attendance data unavailable · not counted as absent', leave:'Recorded leave / non-working reason' })[status] });
   });
   out.rows.sort((x,y)=>x.a.acc.localeCompare(y.a.acc)||x.d.localeCompare(y.d)||x.s.s-y.s.s||x.a.name.localeCompare(y.a.name));
   return out;
@@ -1395,14 +1401,14 @@ function dailyOut(d, f = {}) {
 function dailyOutText(r, labels = {}) {
   const lines = [`Subject: Daily out report · ${r.date || 'Today in each account time zone'} · ${labels.account || 'Selected accounts'}`,
     '', 'Hi Team,', '', `Please review the daily attendance exceptions below. Location: ${labels.location || 'Selected locations'}.`,
-    `${r.scheduled} scheduled agents · ${r.noLogin} without a login (${r.absent} ended, ${r.waiting} in progress) · ${r.leave} with recorded leave · ${r.missing} with attendance data unavailable.`,
+    `${r.scheduled} scheduled agents · ${r.present} with a login · ${r.noLogin} without a login (${r.absent} ended, ${r.waiting} in progress) · ${r.leave} with recorded leave · ${r.missing} with attendance data unavailable · ${r.upcoming} not due yet.`,
     'Team leads and supervisors are excluded. In-progress shifts are pending attendance checks. No-login records require validation before confirming an absence.',
     'Dates and times follow each person’s Shifts team time zone; overnight shifts stay on the date they start.'];
-  const sections = [ ['SCHEDULED WITHOUT A LOGIN', x=>x.status==='absent'||x.status==='waiting'], ['RECORDED LEAVE',x=>x.status==='leave'], ['ATTENDANCE DATA UNAVAILABLE — not counted as absent',x=>x.status==='missing'] ];
+  const sections = [ ['SCHEDULED WITHOUT A LOGIN', x=>x.status==='absent'||x.status==='waiting'], ['RECORDED LEAVE',x=>x.status==='leave'], ['ATTENDANCE DATA UNAVAILABLE — not counted as absent',x=>x.status==='missing'], ['LOGIN RECORDED',x=>x.status==='present'], ['NOT DUE YET',x=>x.status==='upcoming'] ];
   sections.forEach(([title,match])=>{ const rows=r.rows.filter(match); lines.push('',title,`Count: ${rows.length}`);
     if (!rows.length) { lines.push('None.'); return; }
-    lines.push('Date\tAgent\tAccount\tLocation\tStation\tTeam lead\tShift\tTime zone\tStatus\tRecorded category');
-    rows.forEach(x=>lines.push([x.d,x.a.name,ACC[x.a.acc]?.name||x.a.acc,locOf(x.a),LOB[x.a.key]?.station||x.a.lob,leadOf(x.a)||'—',shiftLabel(x.shift),x.zone,x.label,x.category||'No reason recorded'].map(v=>String(v).replace(/[\t\r\n]+/g,' ')).join('\t')));
+    lines.push('Date\tAgent\tAccount\tLocation\tStation\tTeam lead\tShift\tTime zone\tActual login\tActual logout\tLogged hours\tMinutes after scheduled start\tStatus\tRecorded category\tAttendance source\tAttendance imported at\tReview');
+    rows.forEach(x=>lines.push([x.d,x.a.name,ACC[x.a.acc]?.name||x.a.acc,locOf(x.a),LOB[x.a.key]?.station||x.a.lob,leadOf(x.a)||'—',shiftLabel(x.shift),x.zone,x.actualLogin||'Not recorded',x.actualLogout||'Not recorded',x.actualLogin?(x.loggedMinutes/60).toFixed(2):'—',x.afterStartMinutes??'—',x.label,x.category||'No reason recorded',x.attendanceSource||'Unavailable',x.attendanceImportedAt||'—',x.attendanceWarning||''].map(v=>String(v).replace(/[\t\r\n]+/g,' ')).join('\t')));
   });
   lines.push('', 'Please validate missing attendance records and advise of any approved schedule or leave corrections.', '', 'Regards,', 'Workforce Management');
   return lines.join('\n');
@@ -1890,7 +1896,7 @@ function loadLive(accId, L) {
   const acc = ACC[accId]; if (!acc) return null;
   ACCOUNTS.map(a => a.id).forEach(id => dropAgents(id));                      // no made-up people anywhere
   AUD.length = 0; keep(SYNC, () => false); keep(REQ, () => false); keep(SWAPS, () => false); LOGIN_IMPORTS.length = 0;
-  LOGIN_COVER.clear(); Object.keys(LOGIN_DATA).forEach(k => delete LOGIN_DATA[k]);
+  LOGIN_COVER.clear(); Object.keys(LOGIN_DATA).forEach(k => delete LOGIN_DATA[k]); Object.keys(LOGIN_META).forEach(k=>delete LOGIN_META[k]);
   [PLAN, CHG, OV].forEach(M => Object.keys(M).forEach(k => delete M[k]));
   const code = v => { const m = String(v || '').match(/^(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})$/); if (!m) return null; const st = +m[1] * 60 + +m[2]; let en = +m[3] * 60 + +m[4]; if (en <= st) en += 1440; return ensureTemplate(st, en, 'Shifts sync'); };
   const days = docs => { const o = {}, weeks = new Set(); (docs || []).forEach(w => { if (w.week) weeks.add(w.week); Object.entries(w.entries || {}).forEach(([id, dd]) => Object.entries(dd || {}).forEach(([d, v]) => { const c = code(v); if (c) (o[id] = o[id] || {})[d] = c; })); }); return { o, weeks: [...weeks].sort() }; };
@@ -2239,7 +2245,7 @@ function importClockins(rows, accId, file) {
   emit(); return rec;
 }
 function applyClockins(rows) {
-  (rows || []).forEach(r => { const a = AGI[r.person_id]; if (!a || !Array.isArray(r.sessions)) return; LOGIN_DATA[kOf(a.id, r.d)] = r.sessions; LOGIN_COVER.add(a.acc + '|' + r.d); });
+  (rows || []).forEach(r => { const a = AGI[r.person_id]; if (!a || !Array.isArray(r.sessions)) return; LOGIN_DATA[kOf(a.id, r.d)] = r.sessions; LOGIN_META[kOf(a.id,r.d)]={source:r.source||'Imported attendance record',importedAt:r.imported_at||''}; LOGIN_COVER.add(a.acc + '|' + r.d); });
   if ((rows || []).length) CFG.loginSource = 'Shifts time clock (imported time sheet)'; emit();
 }
 const clockRow = (k, file) => { const [id, d] = k.split('|'), a = AGI[id]; return a ? { person_id: id, d, account_id: a.acc, sessions: LOGIN_DATA[k], source: file || 'Shifts time sheet', imported_at: new Date().toISOString() } : null; };
@@ -3836,14 +3842,14 @@ function dailyReportData() {
 }
 function dailyReportLabels() { return {account:S.acc==='all'?'All accessible accounts':W.ACC[S.acc]?.name||S.acc,location:S.loc==='all'?'All locations':S.loc}; }
 function pDailyOut() {
-  const r=dailyReportData(), labels=dailyReportLabels(), mode=S.dailyMode||'noLogin';
+  const r=dailyReportData(), labels=dailyReportLabels(), mode=S.dailyMode||'all';
   const rows=r.rows.filter(x=>mode==='all'||mode==='noLogin'&&(x.status==='absent'||x.status==='waiting'||x.status==='missing')||x.status===mode);
-  return `<div class="head"><div class="grow"><div class="kicker">Scheduled agents · daily attendance check</div><h1>Daily out report</h1><p class="sub">${esc(labels.account)} · ${esc(labels.location)}. Scheduled agents with no recorded login, separated from leave and missing attendance data.</p></div><button class="btn" data-a="dailyEmail">Copy email</button><button class="btn" data-a="dailyCsv">Export CSV</button></div>
-  <section class="panel"><div class="cols c2"><div class="field"><label class="f" for="dailyDate">Shift start date</label><input class="in" type="date" id="dailyDate" data-f="dailyDate" value="${esc(S.dailyDate||'')}"><p class="foot-note">Blank = today in each account’s time zone. Overnight shifts belong to the date they start.</p></div><div class="field"><label class="f" for="dailyMode">Show</label><select class="in" id="dailyMode" data-f="dailyMode">${[['noLogin','Scheduled without a login'],['absent','Shift ended · no login'],['waiting','Shift in progress · no login yet'],['leave','Recorded leave'],['missing','Attendance data unavailable'],['all','All exceptions']].map(([v,t])=>`<option value="${v}" ${mode===v?'selected':''}>${t}</option>`).join('')}</select></div></div>
-  <div class="strip"><div><div class="l">Scheduled agents</div><div class="v">${r.scheduled}</div></div><div><div class="l">No login · ended</div><div class="v">${r.absent}</div></div><div><div class="l">No login · in progress</div><div class="v">${r.waiting}</div></div><div><div class="l">Recorded leave</div><div class="v">${r.leave}</div></div><div><div class="l">Attendance data unavailable</div><div class="v">${r.missing}</div></div></div>
-  <p class="note">Team leads and supervisors are excluded. Only shifts past their start plus the configured grace period are checked for missing logins. A person who logged in and then logged out is not a no-login absence. Missing attendance data is never counted as absent. In-progress cases need validation; future shifts are excluded.</p>
+  return `<div class="head"><div class="grow"><div class="kicker">Scheduled agents · daily attendance check</div><h1>Daily out report</h1><p class="sub">${esc(labels.account)} · ${esc(labels.location)}. Scheduled shifts compared with actual recorded logins, leave and missing attendance data.</p></div><button class="btn" data-a="dailyEmail">Copy email</button><button class="btn" data-a="dailyCsv">Export CSV</button></div>
+  <section class="panel"><div class="cols c2"><div class="field"><label class="f" for="dailyDate">Shift start date</label><input class="in" type="date" id="dailyDate" data-f="dailyDate" value="${esc(S.dailyDate||'')}"><p class="foot-note">Blank = today in each account’s time zone. Overnight shifts belong to the date they start.</p></div><div class="field"><label class="f" for="dailyMode">Show</label><select class="in" id="dailyMode" data-f="dailyMode">${[['all','All scheduled agents'],['present','Login recorded'],['upcoming','Not due yet'],['noLogin','Scheduled without a login'],['absent','Shift ended · no login'],['waiting','Shift in progress · no login yet'],['leave','Recorded leave'],['missing','Attendance data unavailable']].map(([v,t])=>`<option value="${v}" ${mode===v?'selected':''}>${t}</option>`).join('')}</select></div></div>
+  <div class="strip"><div><div class="l">Scheduled agents</div><div class="v">${r.scheduled}</div></div><div><div class="l">With login</div><div class="v">${r.present}</div></div><div><div class="l">No login · ended</div><div class="v">${r.absent}</div></div><div><div class="l">No login · in progress</div><div class="v">${r.waiting}</div></div><div><div class="l">Recorded leave</div><div class="v">${r.leave}</div></div><div><div class="l">Attendance data unavailable</div><div class="v">${r.missing}</div></div></div>
+  <p class="note">Team leads and supervisors are excluded. Only shifts past their start plus the configured grace period are checked for missing logins. A person who logged in and then logged out is not a no-login absence. Missing attendance data is never counted as absent. In-progress cases need validation; future shifts are never counted as absent.</p>
   <p class="foot-note">Login source: ${esc(W.CFG.loginSource||'No source configured')}. A source selection alone does not connect or refresh attendance. One person’s clock-in does not prove the full account/day is covered: an agent without their own attendance record is shown as data unavailable. Shifts freshness is shown in the top bar. Scheduled hours below are the full shift span; paid hours may be lower after unpaid lunch.</p></section>
-  <section class="panel" style="margin-top:14px"><div class="panel-h"><h2>${rows.length} agents · ${esc(r.date||'today in each account time zone')}</h2></div><div class="tw"><table aria-label="Daily out report"><thead><tr><th>Date</th><th>Agent</th><th>Account</th><th>Location · station</th><th>Team lead</th><th>Shift · time zone</th><th class="n">Scheduled hours</th><th>Status</th><th>Recorded category</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.d)}</td><td>${esc(x.a.name)}</td><td>${esc(W.ACC[x.a.acc]?.name||x.a.acc)}</td><td>${esc(W.locOf(x.a))} · ${esc(W.LOB[x.a.key]?.station||x.a.lob)}</td><td>${esc(W.leadOf(x.a)||'—')}</td><td>${esc(W.shiftLabel(x.shift))}<div class="meta">${esc(x.zone)}</div></td><td class="n">${(x.minutes/60).toFixed(1)}</td><td>${esc(x.label)}</td><td>${esc(x.category||'No reason recorded')}</td></tr>`).join('')||'<tr><td colspan="9"><div class="empty">No agents in this category. Check the attendance-data count before treating this as zero absences.</div></td></tr>'}</tbody></table></div><p class="foot-note">Copy email includes all three sections: no login, recorded leave, and data unavailable. Nothing is sent automatically by this report.</p></section>`;
+  <section class="panel" style="margin-top:14px"><div class="panel-h"><h2>${rows.length} agents · ${esc(r.date||'today in each account time zone')}</h2></div><div class="tw"><table aria-label="Daily out report"><thead><tr><th>Date</th><th>Agent</th><th>Account</th><th>Location · station</th><th>Team lead</th><th>Shift · time zone</th><th class="n">Scheduled hours</th><th>Actual login</th><th>Actual logout</th><th class="n">Logged hours</th><th class="n">Min after start</th><th>Status</th><th>Recorded category</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.d)}</td><td>${esc(x.a.name)}</td><td>${esc(W.ACC[x.a.acc]?.name||x.a.acc)}</td><td>${esc(W.locOf(x.a))} · ${esc(W.LOB[x.a.key]?.station||x.a.lob)}</td><td>${esc(W.leadOf(x.a)||'—')}</td><td>${esc(W.shiftLabel(x.shift))}<div class="meta">${esc(x.zone)}</div></td><td class="n">${(x.minutes/60).toFixed(1)}</td><td>${esc(x.actualLogin||'Not recorded')}<div class="meta">${esc(x.attendanceSource||'Attendance unavailable')}${x.attendanceImportedAt?' · imported '+esc(x.attendanceImportedAt):''}</div></td><td>${esc(x.actualLogout||'Not recorded')}</td><td class="n">${x.actualLogin?(x.loggedMinutes/60).toFixed(2):'—'}</td><td class="n">${x.afterStartMinutes??'—'}</td><td>${esc(x.label)}${x.attendanceWarning?'<div class="meta">'+esc(x.attendanceWarning)+'</div>':''}</td><td>${esc(x.category||'No reason recorded')}</td></tr>`).join('')||'<tr><td colspan="13"><div class="empty">No agents in this category. Check the attendance-data count before treating this as zero absences.</div></td></tr>'}</tbody></table></div><p class="foot-note">Copy email includes all scheduled agents, grouped by attendance status, with actual login/logout and source details. Logged hours are recorded session time, not paid or productive hours. Min after start compares the first login with the shift start; it is not an absence finding. Nothing is sent automatically by this report.</p></section>`;
 }
 function dailyEmail() {
   const txt=W.dailyOutText(dailyReportData(),dailyReportLabels());
@@ -3855,9 +3861,9 @@ function pNotify() {
   const daily=W.dailyOut(null,{acc:S.acc,accounts:new Set(W.ACCOUNTS.filter(a=>inScope(a.id)).map(a=>a.id))}), list=daily.rows.filter(x=>x.status==='leave').map(x=>({...x,type:W.RTYPE[x.reason]})), miss=daily.rows.filter(x=>x.status==='absent'||x.status==='waiting');
   const cat = x => N.detail === 'category' ? (x.type === 'planned' ? 'Planned leave' : 'Unplanned absence') : x.reason;
   const ed = isAdmin();
-  return `<div class="head"><div class="grow"><div class="kicker">Daily out list · email and Teams channel</div><h1><b>Notifications</b></h1><p class="sub">Who is out today, sent automatically at set times to a distribution list and a Teams channel. Team leads also get an alert when someone should be in and isn't.</p></div></div>
+  return `<div class="head"><div class="grow"><div class="kicker">Daily out list · email and Teams channel</div><h1><b>Notifications</b></h1><p class="sub">Prepare today’s attendance update for email or Teams. The delivery preferences below require a separately connected and verified flow.</p></div></div>
   <div class="cols c2"><section class="panel"><h2 style="margin-bottom:12px">Schedule &amp; recipients</h2>
-    <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" data-f="nOn" ${N.enabled ? 'checked' : ''} ${ed ? '' : 'disabled'}> Send the out list automatically</label>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" data-f="nOn" ${N.enabled ? 'checked' : ''} ${ed ? '' : 'disabled'}> Save automatic out-list preference (requires external flow)</label>
     <div class="cols c2"><div class="field"><label class="f" for="nT1">First send (site time)</label><input class="in" id="nT1" type="time" value="${N.times[0]}" data-f="nT" data-v="0" ${ed ? '' : 'disabled'}></div><div class="field"><label class="f" for="nT2">Second send</label><input class="in" id="nT2" type="time" value="${N.times[1]}" data-f="nT" data-v="1" ${ed ? '' : 'disabled'}></div></div>
     <div class="field"><label class="f" for="nEm">Email to (distribution list)</label><input class="in" id="nEm" value="${esc(N.email)}" data-f="nEm" ${ed ? '' : 'disabled'}></div>
     <label class="f">Post to Teams group chat, per account</label>
@@ -3865,16 +3871,16 @@ function pNotify() {
     <div class="field"><label class="f" for="nDet">Show reasons as</label><select class="in" id="nDet" data-f="nDet" style="width:100%" ${ed ? '' : 'disabled'}><option value="category" ${N.detail === 'category' ? 'selected' : ''}>Planned / Unplanned only (recommended)</option><option value="full" ${N.detail === 'full' ? 'selected' : ''}>Full reason (Sick, Emergency…)</option></select>
       <p class="foot-note">Group emails shouldn't carry health details. Full reasons and remarks stay in the tool.</p></div>
     <div class="field"><label class="f" for="nTl">Alert team lead in Teams after (min, not logged in)</label><input class="in" id="nTl" type="number" min="5" max="60" value="${N.tlAlert}" data-f="nTl" ${ed ? '' : 'disabled'}></div>
-    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-a="nCopy">Copy as text</button><button class="btn pri" data-a="nSend">Send now</button></div>
-    <p class="foot-note">Last sent ${esc(N.last)}.</p></section>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" data-a="nCopy">Copy as text</button><button class="btn pri" data-a="nSend">Prepare email</button></div>
+    <p class="foot-note">Delivery is not verified by these preferences. Copy or prepare the email here; check the external flow’s run history for actual sends.</p></section>
   <section class="panel"><h2 style="margin-bottom:10px">Preview · Teams post and email</h2>
-    <div class="meta" style="margin-bottom:6px">Posting to: ${accs.map(a => '<b>' + esc(N.routes[a.id] || 'not set') + '</b>').join(', ')} · email ${esc(N.email)}</div><div class="card-prev"><h3>Out today · ${fmtD(TODAY)} · ${accs.map(a => a.name).join(', ')}</h3>
+    <div class="meta" style="margin-bottom:6px">Saved destinations (delivery not verified): ${accs.map(a => '<b>' + esc(N.routes[a.id] || 'not set') + '</b>').join(', ')} · email ${esc(N.email)}</div><div class="card-prev"><h3>Out today · ${fmtD(TODAY)} · ${accs.map(a => a.name).join(', ')}</h3>
       <div class="meta" style="margin-bottom:8px">${list.length} out (${list.filter(x => x.type === 'unplanned').length} unplanned) · ${miss.length} not logged in at ${hm(W.clock)}</div>
       <table><thead><tr><th>Agent</th><th>Account · LOB</th><th>Shift</th><th>Status</th></tr></thead><tbody>
       ${list.map(x => `<tr><td>${esc(x.a.name)}</td><td>${esc(lobName(x.a.key))}</td><td class="num">${W.shiftLabel(x.shift)}</td><td>${esc(x.partial ? x.reason : cat(x))}</td></tr>`).join('')}
       ${miss.map(r => `<tr><td>${esc(r.a.name)}</td><td>${esc(lobName(r.a.key))}</td><td class="num">${W.shiftLabel(r.s.code)}</td><td style="color:var(--bad)">Not logged in</td></tr>`).join('')}</tbody></table>
-      <div class="meta" style="margin-top:8px">Sent by Workforce Tool · open the live floor for details</div></div></section></div>
-  <section class="panel" style="margin-top:14px"><div class="panel-h"><div class="grow"><h2>Break &amp; lunch schedule in Teams</h2><p class="sub">Breaks and lunch are <b>not</b> sent to Shifts. Instead, the day's plan is posted in Teams. Post manually from Edit schedules → Day → “Post breaks to Teams”.</p></div><span class="pill ${N.breaks.enabled ? 'ok' : 'muted'}"><i></i>${N.breaks.enabled ? 'Automatic' : 'Manual only'}</span></div>
+      <div class="meta" style="margin-top:8px">Prepared by Workforce Tool · review before sending</div></div></section></div>
+  <section class="panel" style="margin-top:14px"><div class="panel-h"><div class="grow"><h2>Break &amp; lunch schedule in Teams</h2><p class="sub">Breaks and lunch are <b>not</b> sent to Shifts. Instead, the day's plan is posted in Teams. Post manually from Edit schedules → Day → “Post breaks to Teams”.</p></div><span class="pill ${N.breaks.enabled ? 'ok' : 'muted'}"><i></i>${N.breaks.enabled ? 'Preference enabled · flow required' : 'Manual only'}</span></div>
     <div class="cols c2"><div><label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" data-f="nbOn" ${N.breaks.enabled ? 'checked' : ''} ${ed ? '' : 'disabled'}> Post automatically every day</label>
       <div class="cols c2"><div class="field"><label class="f" for="nb1">First post (site time)</label><input class="in" id="nb1" type="time" value="${N.breaks.times[0]}" data-f="nbT" data-v="0" ${ed ? '' : 'disabled'}></div><div class="field"><label class="f" for="nb2">Second post (late / night shifts)</label><input class="in" id="nb2" type="time" value="${N.breaks.times[1]}" data-f="nbT" data-v="1" ${ed ? '' : 'disabled'}></div></div>
       <div class="field"><label class="f" for="nbTg">Send to</label><select class="in" id="nbTg" data-f="nbTg" style="width:100%" ${ed ? '' : 'disabled'}>${[['group','Each account\'s group chat (one card per station)'],['personal','Each agent privately'],['both','Both']].map(([k, l]) => `<option value="${k}" ${N.breaks.target === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
@@ -4526,7 +4532,7 @@ async function dbLoadLive(p) {
   W.applySavedDays(sd.data); W.applySavedChanges(ch.data); W.applySavedDecisions(rq.data);
   const [pp, ck] = await Promise.all([
     DB.sb.from('wft_people').select('id,inactive,inactive_why,source').eq('account_id', 'CRN').eq('source', 'Workforce Tool'),
-    CONN.standalone ? none : DB.sb.from('wft_clockins').select('person_id,d,sessions').eq('account_id', 'CRN').gte('d', W.addD(TODAY, -62))]);
+    CONN.standalone ? none : DB.sb.from('wft_clockins').select('person_id,d,sessions,source,imported_at').eq('account_id', 'CRN').gte('d', W.addD(TODAY, -62))]);
   (pp.data || []).forEach(r => { const a = W.AGI[r.id]; if (!a) return; a.manualInactive = true; a.inactive = !!r.inactive; a.inactiveWhy = r.inactive ? (r.inactive_why || 'Marked inactive') : ''; });
   W.applyClockins(ck.data);
   const [tp, rl] = await Promise.all([DB.sb.from('wft_shift_templates').select('start_min,end_min,created_by'), DB.sb.from('wft_settings').select('value').eq('key', 'rules').maybeSingle()]);
@@ -4899,7 +4905,7 @@ async function dbReadChanges(acc,since){
    show "no login data", never no-shows); the account still loads. */
 async function dbReadClockins(acc){const out=[];let why='';
  for(let d=W.addD(TODAY,-62);d<=TODAY;d=W.addD(d,7)){const e=W.addD(d,7);
-  try{const r=await dbReadAll(()=>DB.sb.from('wft_clockins').select('person_id,d,sessions').eq('account_id',acc).gte('d',d).lt('d',e).order('d').order('person_id'));out.push(...r.data);}catch(x){why=x.message+' (week of '+d+')';}}
+  try{const r=await dbReadAll(()=>DB.sb.from('wft_clockins').select('person_id,d,sessions,source,imported_at').eq('account_id',acc).gte('d',d).lt('d',e).order('d').order('person_id'));out.push(...r.data);}catch(x){why=x.message+' (week of '+d+')';}}
  DB.clockWarn=DB.clockWarn||{};if(why)DB.clockWarn[acc]=why;else delete DB.clockWarn[acc];return {data:out,error:null};}
 async function dbRestoreTeam(acc,J,P){
  W.loadLiveTeam(acc,J,{site:(P.site||{})[acc]||W.LOCNAME[W.ACC[acc].site]||'Barranquilla'});
@@ -5144,18 +5150,20 @@ async function loadFeedStatus() {
 function connStatusPanel() {
   setTimeout(loadFeedStatus, 0);
   const C = CONN, P = C.pilot || {}, T = DB.teams || {}, accs = readAccs(), ago = t => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
-  const pill = st => `<span class="pill ${({ ok:'ok', warn:'warn', bad:'bad', off:'muted' })[st]}"><i></i>${({ ok:'OK', warn:'Check', bad:'Broken', off:'Off' })[st]}</span>`;
+  const pill = st => `<span class="pill ${({ ok:'ok', warn:'warn', bad:'bad', off:'muted', configured:'info', saved:'muted' })[st]}"><i></i>${({ ok:'OK', warn:'Check', bad:'Broken', off:'Off', configured:'Configured', saved:'Saved snapshot' })[st]}</span>`;
   const okRead = accs.filter(a => (T[a] || {}).st === 'ok'), failRead = accs.filter(a => (T[a] || {}).st === 'failed');
-  const feed = DB.feedRows || [], fresh = feed.filter(f => f.ok && Date.now() - Date.parse(f.read_at) < 30 * 60000), feedMissing = accs.filter(a => !feed.some(f => f.account_id === a));
+  const feed = (DB.feedRows || []).filter(f=>accs.includes(f.account_id)), fresh = feed.filter(f => f.ok && Date.now() - Date.parse(f.read_at) < 30 * 60000), feedMissing = accs.filter(a => !feed.some(f => f.account_id === a));
+  const jobs=W.SYNC||[], failed=jobs.filter(j=>j.status==='Failed').length, busy=jobs.filter(j=>['Queued','Sending','Retrying'].includes(j.status)).length, confirmed=jobs.filter(j=>j.status==='Confirmed').length;
   const rows = [
     ['Database', DB.on ? 'ok' : 'bad', DB.on ? 'Signed in to the Workforce Tool database.' : 'Not connected. Sign in again; if it persists, check the database link below.'],
-    ['Shifts reader link (used by the server)', !C.readUrl ? 'bad' : failRead.length ? 'bad' : 'ok', !C.readUrl ? 'No reader link. Paste it in Receiving from Shifts below.' : `${accs.length} account${accs.length === 1 ? '' : 's'} read from Shifts${okRead.length < accs.length ? ` · ${okRead.length} loaded so far` : ''}${failRead.length ? ' · failed: ' + failRead.map(a => W.ACC[a].name + ' (' + ((T[a] || {}).why || '') + ')').join(', ') : ''}.`],
-    ['Server reads Shifts (on Refresh from Teams)', DB.feedRows === undefined ? 'warn' : !feed.length ? 'warn' : feed.some(f => !f.ok) || feedMissing.length ? 'warn' : 'ok',
-      DB.feedRows === undefined ? 'Checking…' : DB.feedErr ? 'Not readable: ' + DB.feedErr : feed.map(f => `${(W.ACC[f.account_id] || { name:f.account_id }).name} ${f.ok ? ago(f.read_at) : 'failed: ' + (f.error || '')}`).join(' · ') + (feedMissing.length ? ' · not read yet: ' + feedMissing.map(a => W.ACC[a].name).join(', ') + ' (use Refresh for that account)' : '')],
-    ['Publishing to Shifts', !C.pubUrl ? 'bad' : (P.accounts || []).some(a => W.ACC[a] && !sendState(a).team) ? 'warn' : (P.accounts || []).length ? 'ok' : 'off', !C.pubUrl ? 'No publishing link. Paste it in Sending to Shifts below.' : (P.accounts || []).length ? 'Publishes for ' + P.accounts.filter(a => W.ACC[a]).map(a => { const x = sendState(a); return W.ACC[a].name + (!x.team ? ' (no Shifts team)' : x.mode === 'preview' ? ' (preview only)' : ''); }).join(', ') + '.' + (W.ACCOUNTS.some(a => !P.accounts.includes(a.id)) ? ' Not sending: ' + W.ACCOUNTS.filter(a => !P.accounts.includes(a.id)).map(a => a.name).join(', ') + '.' : '') : 'Link set, but no account publishes yet. Tick accounts in the controls below.'],
-    ['Time off to Shifts (PTO flow)', C.flowUrl ? 'ok' : 'warn', C.flowUrl ? 'Approved leave is sent to Shifts.' : 'No PTO flow link: leave stays in the tool only.'],
+    ['Shifts reader link (used by the server)', !C.readUrl ? 'bad' : failRead.length ? 'bad' : 'configured', !C.readUrl ? 'No reader link. Paste it in Receiving from Shifts below.' : `${accs.length} account${accs.length === 1 ? '' : 's'} read from Shifts${okRead.length < accs.length ? ` · ${okRead.length} loaded so far` : ''}${failRead.length ? ' · failed: ' + failRead.map(a => W.ACC[a].name + ' (' + ((T[a] || {}).why || '') + ')').join(', ') : ''}.`],
+    ['Server reads Shifts (on Refresh from Teams)', DB.feedRows === undefined ? 'warn' : !feed.length ? 'warn' : feed.some(f => !f.ok) || feedMissing.length ? 'warn' : fresh.length<accs.length ? 'saved' : 'ok',
+      DB.feedRows === undefined ? 'Checking…' : DB.feedErr ? 'Not readable: ' + DB.feedErr : 'Reads run only when requested. Last saved result: ' + feed.map(f => `${(W.ACC[f.account_id] || { name:f.account_id }).name} ${f.ok ? ago(f.read_at) : 'failed: ' + (f.error || '')}`).join(' · ') + (feedMissing.length ? ' · not read yet: ' + feedMissing.map(a => W.ACC[a].name).join(', ') + ' (use Refresh for that account)' : '')],
+    ['Publishing to Shifts', !C.pubUrl ? 'bad' : (P.accounts || []).some(a => W.ACC[a] && !sendState(a).team) ? 'warn' : (P.accounts || []).length ? 'configured' : 'off', !C.pubUrl ? 'No publishing link. Paste it in Sending to Shifts below.' : (P.accounts || []).length ? 'Sending enabled for ' + P.accounts.filter(a => W.ACC[a]).map(a => { const x = sendState(a); return W.ACC[a].name + (!x.team ? ' (no Shifts team)' : x.mode === 'preview' ? ' (preview only)' : ''); }).join(', ') + '.' + (W.ACCOUNTS.some(a => !P.accounts.includes(a.id)) ? ' Not sending: ' + W.ACCOUNTS.filter(a => !P.accounts.includes(a.id)).map(a => a.name).join(', ') + '.' : '') : 'Link set, but no account publishes yet. Tick accounts in the controls below.'],
+    ['Publishing job history', failed?'warn':busy?'warn':confirmed?'ok':'configured', `${failed} failed · ${busy} queued/sending · ${confirmed} confirmed in the loaded history. Review Tool settings for each job; enabled sending does not prove every update reached Teams.`],
+    ['Time off to Shifts (PTO flow)', C.flowUrl ? 'configured' : 'warn', C.flowUrl ? 'Leave flow link is configured. A saved link alone does not verify delivery.' : 'No PTO flow link: leave stays in the tool only.'],
   ];
-  return `<section class="panel" style="margin-bottom:14px"><div class="panel-h"><div class="grow"><h2>Status at a glance</h2><p class="sub">Everything below is set up once. If a row isn't OK, its note says what to do.</p></div></div>
+  return `<section class="panel" style="margin-bottom:14px"><div class="panel-h"><div class="grow"><h2>Status at a glance</h2><p class="sub">Configured = a saved connection or switch, not a successful run. Saved snapshot = an older read result. Check the actual read times and publishing jobs below.</p></div></div>
     <table><tbody>${rows.map(([n, st, msg]) => `<tr><td class="nm" style="width:260px">${esc(n)}</td><td style="width:90px">${pill(st)}</td><td>${esc(msg)}</td></tr>`).join('')}</tbody></table></section>`;
 }
 function pConnect() {
@@ -5999,11 +6007,11 @@ const A = {
   applyDiff: el => { const df = el.dataset.v === 'teams' ? S.teamsDiff : S.rosterDiff, n = W.applyDiff(df, { add:$('dfAdd').checked, change:$('dfChg').checked, missing:$('dfMis').checked });
     if (el.dataset.v === 'teams') S.teamsDiff = W.teamsDiff(); else S.rosterDiff = null; toast(`${n} roster change${n === 1 ? '' : 's'} applied`); render(); },
   teamsImport: el => { const r = TEAMS_DATA[+el.dataset.v]; W.audit('Roster', 'Imported from Teams', r[0], '', r[1], 'Manual run'); if (+el.dataset.v === 0) S.teamsDiff = W.teamsDiff(); toast(`${r[0]} imported from Teams`); render(); },
-  nSend: () => { const n = W.outList(TODAY, { acc:S.acc }).length; W.sendNotify('Out list sent', n); toast(`Out list sent to ${W.NOTIFY.channel} and ${W.NOTIFY.email}`); render(); },
+  nSend: dailyEmail,
   nCopy: dailyEmail,
   dailyEmail,
   dailyEmailCopy:()=>{const txt=$('dailyEmailText').value;(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('Email text copied'),()=>toast('Select and copy the email text below'));},
-  dailyCsv:()=>{const r=dailyReportData();W.ui.csv('daily-out-'+(r.date||'today')+'.csv',[['Date','Agent','Account','Location','Station','Team lead','Shift','Time zone','Scheduled hours','Status','Recorded category'],...r.rows.map(x=>[x.d,x.a.name,W.ACC[x.a.acc]?.name||x.a.acc,W.locOf(x.a),W.LOB[x.a.key]?.station||x.a.lob,W.leadOf(x.a)||'',W.shiftLabel(x.shift),x.zone,(x.minutes/60).toFixed(2),x.label,x.category])]);},
+  dailyCsv:()=>{const r=dailyReportData();W.ui.csv('daily-attendance-'+(r.date||'today')+'.csv',[['Date','Agent','Account','Location','Station','Team lead','Shift','Time zone','Scheduled hours','Actual login','Actual logout','Logged hours','Minutes after start','Status','Recorded category','Attendance source','Attendance imported at','Review'],...r.rows.map(x=>[x.d,x.a.name,W.ACC[x.a.acc]?.name||x.a.acc,W.locOf(x.a),W.LOB[x.a.key]?.station||x.a.lob,W.leadOf(x.a)||'',W.shiftLabel(x.shift),x.zone,(x.minutes/60).toFixed(2),x.actualLogin,x.actualLogout,x.actualLogin?(x.loggedMinutes/60).toFixed(2):'',x.afterStartMinutes??'',x.label,x.category,x.attendanceSource,x.attendanceImportedAt,x.attendanceWarning])]);},
   newUser: () => DB.on ? dbUserDrawer(null) : userDrawer(null),
   dbCheckUserSetup: async () => { try{await dbUserAdmin({action:'check'});toast('Login setup is connected');}catch(e){toast(e.message);} },
   dbResetSetup: async el => dbCreateLogin(el.dataset.v,'resetSetup'),
