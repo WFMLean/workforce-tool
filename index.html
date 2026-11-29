@@ -1358,8 +1358,51 @@ function applyDiff(df, opts) {
 /* ---------- daily out list: email + Teams channel ---------- */
 const NOTIFY = { routes: { CRN: 'WFM Crane · RTAs & TLs', ONT: 'OnTrac Ops Leads' }, enabled: true, times: ['05:30', '13:30'], email: 'wfm-alerts@leangroup.com', channel: 'WFM Ops · Daily out list', webhook: '', detail: 'category', tlAlert: 10, last: TODAY + ' 05:30' };
 function outList(d, f = {}) {
-  return AG.filter(a => !a.inactive && (!f.acc || f.acc === 'all' || a.acc === f.acc)).map(a => ({ a, s: sched(a, d) }))
+  return agentsIn({ ...f, noSup:true }).map(a => ({ a, s: sched(a, d) }))
     .filter(x => x.s.working && x.s.absence && !(RCFG[x.s.absence.reason] || {}).rest).map(x => ({ a: x.a, shift: x.s.code, partial: !!(RCFG[x.s.absence.reason] || {}).partial, reason: x.s.absence.reason, type: RTYPE[x.s.absence.reason], remark: x.s.absence.remark, source: x.s.absence.source }));
+}
+/* Daily attendance exceptions use the shift's start date in its source zone.
+   A missing feed is not evidence of absence; a closed login is still a login. */
+function dailyOut(d, f = {}) {
+  const out = { date:d || '', rows:[], scheduled:0, noLogin:0, absent:0, waiting:0, missing:0, leave:0, present:0, upcoming:0 };
+  agentsIn({ ...f, noSup:true }).filter(a=>!f.accounts||f.accounts.has(a.acc)).forEach(a => {
+    const day = d || accountClock(a).day, s = sched(a, day);
+    if (!s.working) return;
+    out.scheduled++;
+    const reason = s.absence?.reason || '', rc = RCFG[reason] || {}, segments = workSegments(s,s.e);
+    let status;
+    if (fullOff(s) || !segments.length) status = 'leave';
+    else {
+      const start = segments[0][0], lim = limitFor(day,a), ses = logins(a,day);
+      if (ses.length) { out.present++; return; }
+      if (lim < start + CFG.grace) { out.upcoming++; return; }
+      if (!loginKnown(a,day)) status = 'missing';
+      else status = lim >= s.e ? 'absent' : 'waiting';
+    }
+    out[status]++;
+    if (status === 'absent' || status === 'waiting') out.noLogin++;
+    out.rows.push({ a, d:day, s, shift:s.code, zone:zoneOf(a), status, reason,
+      category:reason ? (rc.rest ? 'Rest day' : RTYPE[reason] === 'planned' ? 'Planned leave' : RTYPE[reason] === 'unplanned' ? 'Unplanned absence' : 'Unclassified reason') : '',
+      minutes:Math.max(0,s.e-s.s), partial:!!(s.absence && !fullOff(s)),
+      label:({ absent:'Shift ended · no login recorded', waiting:'Not logged in yet · shift in progress', missing:'Attendance data unavailable · not counted as absent', leave:'Recorded leave / non-working reason' })[status] });
+  });
+  out.rows.sort((x,y)=>x.a.acc.localeCompare(y.a.acc)||x.d.localeCompare(y.d)||x.s.s-y.s.s||x.a.name.localeCompare(y.a.name));
+  return out;
+}
+function dailyOutText(r, labels = {}) {
+  const lines = [`Subject: Daily out report · ${r.date || 'Today in each account time zone'} · ${labels.account || 'Selected accounts'}`,
+    '', 'Hi Team,', '', `Please review the daily attendance exceptions below. Location: ${labels.location || 'Selected locations'}.`,
+    `${r.scheduled} scheduled agents · ${r.noLogin} without a login (${r.absent} ended, ${r.waiting} in progress) · ${r.leave} with recorded leave · ${r.missing} with attendance data unavailable.`,
+    'Team leads and supervisors are excluded. In-progress shifts are pending attendance checks. No-login records require validation before confirming an absence.',
+    'Dates and times follow each person’s Shifts team time zone; overnight shifts stay on the date they start.'];
+  const sections = [ ['SCHEDULED WITHOUT A LOGIN', x=>x.status==='absent'||x.status==='waiting'], ['RECORDED LEAVE',x=>x.status==='leave'], ['ATTENDANCE DATA UNAVAILABLE — not counted as absent',x=>x.status==='missing'] ];
+  sections.forEach(([title,match])=>{ const rows=r.rows.filter(match); lines.push('',title,`Count: ${rows.length}`);
+    if (!rows.length) { lines.push('None.'); return; }
+    lines.push('Date\tAgent\tAccount\tLocation\tStation\tTeam lead\tShift\tTime zone\tStatus\tRecorded category');
+    rows.forEach(x=>lines.push([x.d,x.a.name,ACC[x.a.acc]?.name||x.a.acc,locOf(x.a),LOB[x.a.key]?.station||x.a.lob,leadOf(x.a)||'—',shiftLabel(x.shift),x.zone,x.label,x.category||'No reason recorded'].map(v=>String(v).replace(/[\t\r\n]+/g,' ')).join('\t')));
+  });
+  lines.push('', 'Please validate missing attendance records and advise of any approved schedule or leave corrections.', '', 'Regards,', 'Workforce Management');
+  return lines.join('\n');
 }
 /* break & lunch schedule posted to Teams (never to Shifts) */
 NOTIFY.breaks = { enabled: true, times: ['05:30', '13:30'], target: 'group', ahead: 'Today' };
@@ -1464,9 +1507,20 @@ function teamFor(a) {
   return TEAM_MAP.filter(r => r.acc === a.acc && GUID.test(r.teamId)).map(r => [sc(r), r]).filter(x => x[0] >= 0).sort((x, y) => y[0] - x[0]).map(x => x[1])[0] || null;
 }
 function addTeamMap(o, silent) {     // o: {acc, site, station, team, teamId}
+  const existing = TEAM_MAP.find(r => r.acc === o.acc && r.site === (o.site || '*') && r.station === (o.station || '*') && r.teamId && r.teamId === parseTeamId(o.teamId));
+  if (existing) return existing; // loading an account must not duplicate its saved destination
   const r = { id: 'TM' + (++tmSeq) + Math.random().toString(36).slice(2, 6), acc: o.acc, site: o.site || '*', station: o.station || '*', team: (o.team || '').trim(), teamId: parseTeamId(o.teamId) };
   TEAM_MAP.push(r); if (!silent) { audit('Settings', 'Shifts team added', `${ACC[r.acc] ? ACC[r.acc].name : r.acc} · ${r.site === '*' ? 'All sites' : r.site} · ${r.station}`, '—', r.teamId || 'no team ID yet', r.team); emit(); }
   return r;
+}
+function normalizeTeamMap() {
+  const seen = new Set(); let removed = 0;
+  for (let i=0;i<TEAM_MAP.length;) {
+    const r=TEAM_MAP[i], key=JSON.stringify([r.acc,r.site||'*',r.station||'*',parseTeamId(r.teamId)]);
+    if (GUID.test(r.teamId) && seen.has(key)) { TEAM_MAP.splice(i,1); removed++; }
+    else { if (GUID.test(r.teamId)) seen.add(key); i++; }
+  }
+  return removed;
 }
 function setTeamMap(id, field, v) {
   const r = TEAM_MAP.find(x => x.id === id); if (!r) return; const before = r[field];
@@ -2555,7 +2609,7 @@ global.WF = {
   LOCNAME, LOCF, locOf, setLoc: v => { LOCF.v = v; emit(); }, breakPlan, postBreaks, publishDraft, defaultBreaks, breaksOf, paidMin, ARCHIVE, removeAccount, restoreAccount, inactiveFlags, setInactive, clearInactiveShifts, ROSTERS, importRoster, enrichFromRoster, loginKnown, importLogins, importTimesheet, isProjected, rollPreview, runRoll, setPub, tShort, swapVerdict, processSwap, acceptSwap,
   swapMap, swapCheck, decideSwap, setSwapRule, swapDates, swapHolds,
   rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, whatIf, addAccount,
-  diffAgainst, teamsDiff, applyDiff, outList, sendNotify, logins, adh, lateComparison, live, cov, reqCoverage, worst, verdict, absStats, plannedPtoStats, adhStats,
+  diffAgainst, teamsDiff, applyDiff, outList, dailyOut, dailyOutText, normalizeTeamMap, sendNotify, logins, adh, lateComparison, live, cov, reqCoverage, worst, verdict, absStats, plannedPtoStats, adhStats,
   approve, deny, editCell, assignPattern, publishAll, retry, setCfg, savePattern, audit, absPatterns, buildFacts, setArrival, applySavedArrivals, arrivalOf, onArrival: f => ARR_HOOKS.push(f), isLate, lateRuleText, applyRules, saveTemplate, applySavedTemplates, onTemplate: f => TEMPLATE_HOOKS.push(f),
   onChange: f => listeners.push(f), onAudit: f => AUD_HOOKS.push(f),
   setMe: p => { Object.assign(ME, { id: p.id, name: p.name, email: p.email, role: p.role, scope: (p.scope || []).slice() }); emit(); }, ui
@@ -2773,14 +2827,14 @@ const NAV = [
   ['Floor', [['live','Who is working now'],['overview','Account summary']]],
   ['Inbox', [['requests','Review leave requests'],['swaps','Review shift swaps']]],
   ['Schedules', [['builder','Edit schedules'],['schedule','View schedules'],['shiftchk','Compare with Teams Shifts'],['schaudit','Find schedule problems'],['whatif','Try staffing changes'],['planvs','Schedule changes']]],
-  ['Reports', [['adherence','Adherence & work hours'],['abs','Absence report'],['ot','Overtime report'],['audit','Activity history']]],
+  ['Reports', [['dailyout','Daily out report'],['adherence','Adherence & work hours'],['abs','Absence report'],['ot','Overtime report'],['audit','Activity history']]],
   ['Admin', [['roster','People & teams'],['inactive','People who have left'],['allocation','Absence budgets & balances'],['exempt','Absence reasons'],['notify','Team notifications'],['sources','Import people & teams'],['connect','Connected services'],['users','Users & access'],['settings','Tool settings']]],
   ['Help', [['home','Start here'],['help','How to use this tool']]]
 ];
 const PAGES = NAV.flatMap(x => x[1]);
 /* where each role starts: RTAs on the floor, team leads on their inbox, everyone else on the account summary */
 const landingPage = () => ({ RTA:'live', 'Team lead':'requests', Executive:'overview' })[W.ME.role] || 'overview';
-const ROLE_PAGES = { RTA:['overview','live','requests','swaps','builder','schedule','roster','shiftchk','schaudit','inactive','allocation','whatif','adherence','abs','ot','planvs','exempt','notify','audit'], 'Team lead':['live','requests','swaps','builder','schedule','roster','shiftchk','schaudit','inactive','adherence','abs','ot','planvs','exempt'], Executive:['overview','roster','whatif','adherence','abs','ot','planvs','audit'] };
+const ROLE_PAGES = { RTA:['overview','live','requests','swaps','builder','schedule','roster','shiftchk','schaudit','inactive','allocation','whatif','dailyout','adherence','abs','ot','planvs','exempt','notify','audit'], 'Team lead':['live','requests','swaps','builder','schedule','roster','shiftchk','schaudit','inactive','dailyout','adherence','abs','ot','planvs','exempt'], Executive:['overview','roster','whatif','dailyout','adherence','abs','ot','planvs','audit'] };
 const roleCan = (role,k) => ['home','help'].includes(k) || !ROLE_PAGES[role] || ROLE_PAGES[role].includes(k);
 const canSee = k => roleCan(W.ME.role,k) && (['home','help'].includes(k) || !OPS.pages[W.ME.email] || OPS.pages[W.ME.email].includes(k));
 const isAdmin = () => W.ME.role === 'Admin';
@@ -2898,7 +2952,7 @@ function shell() {
         <span class="sp"></span><span id="syncPill">${syncPill()}</span>
         <button class="btn sm" data-a="pageHelp" aria-label="Help with this page"><span class="hl">Help with this page</span><span class="hs">Help</span></button><button class="btn sm ghost" data-a="theme" aria-label="Switch theme">◐</button>
         <span class="user" title="${esc(W.ME.name)} · ${esc(W.ME.role)}"><span class="av">${initials(W.ME.name)}</span><span class="un">${esc(W.ME.name.split(' ')[0] === W.ME.name ? W.ME.name : W.ME.name)}<small>${esc(W.ME.role)}</small></span></span><button class="btn sm ghost" data-a="logout" title="Sign out" aria-label="Sign out">Sign out</button></div>
-      <main id="main" tabindex="-1">${cacheNotice()}${loadingNote()}${loadingGate() || ({ home:pHome, help:pHelp, overview:pOverview, live:pLive, requests:pRequests, schedule:pSchedule, allocation:pAllocation, builder:pBuilder, inactive:pInactive, connect:pConnect, swaps:pSwaps, schaudit:pSchAudit, whatif:pWhatIf, exempt:pExempt, adherence:pAdherence, abs:pAbs, ot:pOT, planvs:pPlanVs, shiftchk:pShiftsChk, roster:pRoster, sources:pSources, notify:pNotify, users:pUsers, audit:pAudit, settings:pSettings })[S.page]()}</main>
+      <main id="main" tabindex="-1">${cacheNotice()}${loadingNote()}${loadingGate() || ({ home:pHome, help:pHelp, overview:pOverview, live:pLive, requests:pRequests, schedule:pSchedule, allocation:pAllocation, builder:pBuilder, inactive:pInactive, connect:pConnect, swaps:pSwaps, schaudit:pSchAudit, whatif:pWhatIf, exempt:pExempt, adherence:pAdherence, abs:pAbs, ot:pOT, planvs:pPlanVs, shiftchk:pShiftsChk, roster:pRoster, sources:pSources, dailyout:pDailyOut, notify:pNotify, users:pUsers, audit:pAudit, settings:pSettings })[S.page]()}</main>
     </div></div>`;
 }
 
@@ -3772,9 +3826,30 @@ function pSources() {
 }
 
 /* ---------- NOTIFICATIONS ---------- */
+function dailyReportData() {
+  const r=W.dailyOut(S.dailyDate||null,{acc:S.acc,accounts:new Set(W.ACCOUNTS.filter(a=>inScope(a.id)).map(a=>a.id))});
+  r.rows=r.rows.filter(x=>inScope(x.a.acc));
+  return r;
+}
+function dailyReportLabels() { return {account:S.acc==='all'?'All accessible accounts':W.ACC[S.acc]?.name||S.acc,location:S.loc==='all'?'All locations':S.loc}; }
+function pDailyOut() {
+  const r=dailyReportData(), labels=dailyReportLabels(), mode=S.dailyMode||'noLogin';
+  const rows=r.rows.filter(x=>mode==='all'||mode==='noLogin'&&(x.status==='absent'||x.status==='waiting')||x.status===mode);
+  return `<div class="head"><div class="grow"><div class="kicker">Scheduled agents · daily attendance check</div><h1>Daily out report</h1><p class="sub">${esc(labels.account)} · ${esc(labels.location)}. Scheduled agents with no recorded login, separated from leave and missing attendance data.</p></div><button class="btn" data-a="dailyEmail">Copy email</button><button class="btn" data-a="dailyCsv">Export CSV</button></div>
+  <section class="panel"><div class="cols c2"><div class="field"><label class="f" for="dailyDate">Shift start date</label><input class="in" type="date" id="dailyDate" data-f="dailyDate" value="${esc(S.dailyDate||'')}"><p class="foot-note">Blank = today in each account’s time zone. Overnight shifts belong to the date they start.</p></div><div class="field"><label class="f" for="dailyMode">Show</label><select class="in" id="dailyMode" data-f="dailyMode">${[['noLogin','Scheduled without a login'],['absent','Shift ended · no login'],['waiting','Shift in progress · no login yet'],['leave','Recorded leave'],['missing','Attendance data unavailable'],['all','All exceptions']].map(([v,t])=>`<option value="${v}" ${mode===v?'selected':''}>${t}</option>`).join('')}</select></div></div>
+  <div class="strip"><div><div class="l">Scheduled agents</div><div class="v">${r.scheduled}</div></div><div><div class="l">No login · ended</div><div class="v">${r.absent}</div></div><div><div class="l">No login · in progress</div><div class="v">${r.waiting}</div></div><div><div class="l">Recorded leave</div><div class="v">${r.leave}</div></div><div><div class="l">Attendance data unavailable</div><div class="v">${r.missing}</div></div></div>
+  <p class="note">Team leads and supervisors are excluded. Only shifts past their start plus the configured grace period are checked for missing logins. A person who logged in and then logged out is not a no-login absence. Missing attendance data is never counted as absent. In-progress cases need validation; future shifts are excluded.</p>
+  <p class="foot-note">Login source: ${esc(W.CFG.loginSource||'No source configured')}. A source selection alone does not connect or refresh attendance. Shifts freshness is shown in the top bar. Scheduled hours below are the full shift span; paid hours may be lower after unpaid lunch.</p></section>
+  <section class="panel" style="margin-top:14px"><div class="panel-h"><h2>${rows.length} agents · ${esc(r.date||'today in each account time zone')}</h2></div><div class="tw"><table aria-label="Daily out report"><thead><tr><th>Date</th><th>Agent</th><th>Account</th><th>Location · station</th><th>Team lead</th><th>Shift · time zone</th><th class="n">Scheduled hours</th><th>Status</th><th>Recorded category</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(x.d)}</td><td>${esc(x.a.name)}</td><td>${esc(W.ACC[x.a.acc]?.name||x.a.acc)}</td><td>${esc(W.locOf(x.a))} · ${esc(W.LOB[x.a.key]?.station||x.a.lob)}</td><td>${esc(W.leadOf(x.a)||'—')}</td><td>${esc(W.shiftLabel(x.shift))}<div class="meta">${esc(x.zone)}</div></td><td class="n">${(x.minutes/60).toFixed(1)}</td><td>${esc(x.label)}</td><td>${esc(x.category||'No reason recorded')}</td></tr>`).join('')||'<tr><td colspan="9"><div class="empty">No agents in this category. Check the attendance-data count before treating this as zero absences.</div></td></tr>'}</tbody></table></div><p class="foot-note">Copy email includes all three sections: no login, recorded leave, and data unavailable. Nothing is sent automatically by this report.</p></section>`;
+}
+function dailyEmail() {
+  const txt=W.dailyOutText(dailyReportData(),dailyReportLabels());
+  open('Daily out email',`<p class="sub">Review, copy and paste into Outlook. No email is sent by this action. Leave uses categories; detailed reasons stay in the tool.</p><textarea class="in" id="dailyEmailText" aria-label="Daily out email text" readonly style="width:100%;min-height:380px">${esc(txt)}</textarea>`,`<button class="btn" data-a="close">Close</button><button class="btn pri" data-a="dailyEmailCopy">Copy email text</button>`);
+  (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('Email text copied'),()=>toast('Select and copy the email text below'));
+}
 function pNotify() {
   const N = W.NOTIFY, accs = W.ACCOUNTS.filter(a => inScope(a.id) && (S.acc === 'all' || a.id === S.acc));
-  const list = W.outList(TODAY, { acc:S.acc }).filter(x => inScope(x.a.acc)), miss = W.live().filter(r => accOk(r.a) && ['late','out','nologin'].includes(r.st));
+  const daily=W.dailyOut(null,{acc:S.acc,accounts:new Set(W.ACCOUNTS.filter(a=>inScope(a.id)).map(a=>a.id))}), list=daily.rows.filter(x=>x.status==='leave').map(x=>({...x,type:W.RTYPE[x.reason]})), miss=daily.rows.filter(x=>x.status==='absent'||x.status==='waiting');
   const cat = x => N.detail === 'category' ? (x.type === 'planned' ? 'Planned leave' : 'Unplanned absence') : x.reason;
   const ed = isAdmin();
   return `<div class="head"><div class="grow"><div class="kicker">Daily out list · email and Teams channel</div><h1><b>Notifications</b></h1><p class="sub">Who is out today, sent automatically at set times to a distribution list and a Teams channel. Team leads also get an alert when someone should be in and isn't.</p></div></div>
@@ -4362,6 +4437,7 @@ const CONN = (() => { const cfg = window.WFT_CONFIG || {}, withCfg = c => { ['db
     /* an account added after the mapping was saved (NFI BAQ / BOG) keeps its own team as an All sites row, the same team publishing already falls back to */
     def.filter(r => !W.TEAM_MAP.some(x => x.acc === r.acc)).forEach(r => W.TEAM_MAP.push(r)); }
   else Object.entries(CONN.teams || {}).forEach(([acc, id]) => { const r = W.TEAM_MAP.find(x => x.acc === acc && x.site === '*' && x.station === '*'); if (r && W.parseTeamId(id)) r.teamId = W.parseTeamId(id); });
+  W.normalizeTeamMap();
 })();
 /* ---------- Supabase: real sign-in, roles from wft_profiles, audit trail saved server-side ---------- */
 const DB = { sb:null, key:'', on:false, profile:null, q:[], users:null, flushing:false };
@@ -5921,8 +5997,10 @@ const A = {
     if (el.dataset.v === 'teams') S.teamsDiff = W.teamsDiff(); else S.rosterDiff = null; toast(`${n} roster change${n === 1 ? '' : 's'} applied`); render(); },
   teamsImport: el => { const r = TEAMS_DATA[+el.dataset.v]; W.audit('Roster', 'Imported from Teams', r[0], '', r[1], 'Manual run'); if (+el.dataset.v === 0) S.teamsDiff = W.teamsDiff(); toast(`${r[0]} imported from Teams`); render(); },
   nSend: () => { const n = W.outList(TODAY, { acc:S.acc }).length; W.sendNotify('Out list sent', n); toast(`Out list sent to ${W.NOTIFY.channel} and ${W.NOTIFY.email}`); render(); },
-  nCopy: () => { const N = W.NOTIFY, L = W.outList(TODAY, { acc:S.acc }).filter(x => inScope(x.a.acc)); const txt = `Out today · ${fmtD(TODAY)}\n` + L.map(x => `• ${x.a.name} (${lobName(x.a.key)}, ${W.shiftLabel(x.shift)}): ${N.detail === 'category' ? (x.type === 'planned' ? 'Planned leave' : 'Unplanned absence') : x.reason}`).join('\n');
-    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Copied'), () => toast('Clipboard blocked by the browser')); },
+  nCopy: dailyEmail,
+  dailyEmail,
+  dailyEmailCopy:()=>{const txt=$('dailyEmailText').value;(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('Email text copied'),()=>toast('Select and copy the email text below'));},
+  dailyCsv:()=>{const r=dailyReportData();W.ui.csv('daily-out-'+(r.date||'today')+'.csv',[['Date','Agent','Account','Location','Station','Team lead','Shift','Time zone','Scheduled hours','Status','Recorded category'],...r.rows.map(x=>[x.d,x.a.name,W.ACC[x.a.acc]?.name||x.a.acc,W.locOf(x.a),W.LOB[x.a.key]?.station||x.a.lob,W.leadOf(x.a)||'',W.shiftLabel(x.shift),x.zone,(x.minutes/60).toFixed(2),x.label,x.category])]);},
   newUser: () => DB.on ? dbUserDrawer(null) : userDrawer(null),
   dbCheckUserSetup: async () => { try{await dbUserAdmin({action:'check'});toast('Login setup is connected');}catch(e){toast(e.message);} },
   dbResetSetup: async el => dbCreateLogin(el.dataset.v,'resetSetup'),
@@ -6189,7 +6267,7 @@ document.addEventListener('input', e => { const k = e.target.dataset.f;
   else if (k === 'bQ') { B.q = e.target.value; render(); }
   else if (k === 'wi' && e.target.type === 'range') { readWI(); render(); } });
 document.addEventListener('change', e => { const k = e.target.dataset.f, v = e.target.value;
-  if (k === 'adhLob') S.adhLob = v; else if (k === 'absLob') S.absLob = v; else if (k === 'audMod') { S.aud.mod = v; S.aud.page = 0; } else if (k === 'audUser') { S.aud.user = v; S.aud.page = 0; }
+  if (k === 'dailyDate') S.dailyDate=v; else if (k === 'dailyMode') S.dailyMode=v; else if (k === 'adhLob') S.adhLob = v; else if (k === 'absLob') S.absLob = v; else if (k === 'audMod') { S.aud.mod = v; S.aud.page = 0; } else if (k === 'audUser') { S.aud.user = v; S.aud.page = 0; }
   else if (k === 'loc') { S.loc = v; W.setLoc(v); S.adhLob = 'all'; S.absLob = 'all'; }
   else if (k === 'accSel') { A.acc({ dataset:{ v } }); return; }
   else if (k === 'accRead') { const id = e.target.dataset.v, on = e.target.checked, a = W.ACC[id]; if (!isAdmin() || !a) return;
