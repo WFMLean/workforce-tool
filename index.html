@@ -1163,11 +1163,16 @@ function reqCoverage(r) {
     const hrAfter = c.hr.map((v, h) => v - (mine.includes(h) ? 1 : 0));
     const lowHours = hrAfter.map((v, h) => c.open[h] && v < c.minInt ? h : -1).filter(h => h >= 0);
     let v = verdict(after, c.req); if (v === 'ok' && lowHours.length) v = 'tight';   // daily OK but some intervals under minimum
+    const explicit=Object.prototype.hasOwnProperty.call(OV[kOf(a.id,d)]||{},'code');
+    const within=!!(a.cap&&d>=a.cap.first&&d<=a.cap.last);
+    const shiftKnown=explicit||!!s.rest||!a.real||s.working||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));
+    const scheduleIssue=shiftKnown?'':within?'No shift returned for this employee; confirm the rest day in Teams.':a.cap?`Date is outside the read window (${a.cap.first} to ${a.cap.last}); read schedules covering this date.`:'No saved schedule or repeating pattern is available for this employee.';
+    if(!shiftKnown)v='unknown';
     const al = allocation(a.key, d, r.id), allocAfter = al.left - takes;
-    return { ...c, shift: s.code, after, hrAfter, lowHours, v, al, allocAfter };
+    return { ...c, shift: s.code, shiftKnown, shiftLabel:shiftKnown?shiftLabel(s.code):within?'No shift returned':'Schedule not loaded', scheduleIssue, after, hrAfter, lowHours, v, al, allocAfter };
   });
 }
-const worst = rows => rows.some(x => x.v === 'short') ? 'short' : rows.some(x => x.v === 'tight') ? 'tight' : 'ok';
+const worst = rows => !rows.length ? 'unknown' : rows.some(x => x.v === 'short') ? 'short' : rows.some(x => x.v === 'unknown') ? 'unknown' : rows.some(x => x.v === 'tight') ? 'tight' : rows.some(x => x.v === 'closed') ? 'closed' : 'ok';
 
 /* ---------- mutations ---------- */
 function approve(id, note) {
@@ -2673,7 +2678,7 @@ const locRow = (site, lobs, cols) => `<tr class="locrow"><td colspan="${cols}"><
 const bySite = (lobs, fn, cols) => { let out = '', cur = null; lobs.slice().sort((a, b) => (a.site || '').localeCompare(b.site || '') || b.hc - a.hc).forEach(l => { if (l.site !== cur) { cur = l.site; out += locRow(cur, lobs.filter(x => x.site === cur), cols); } out += fn(l); }); return out; };
 const lobName = k => W.LOB[k].name;
 const stPill = st => `<span class="pill ${W.STATUS[st][1]}"><i></i>${W.STATUS[st][0]}</span>`;
-const vPill = v => `<span class="pill ${({ok:'ok', tight:'warn', short:'bad', closed:'muted'})[v]}">${({ok:'Covered', tight:'Near configured reference', short:'Below configured reference', closed:'No saved shift to compare'})[v]}</span>`;
+const vPill = v => `<span class="pill ${({ok:'ok', tight:'warn', short:'bad', closed:'muted', unknown:'warn'})[v]}">${({ok:'Covered', tight:'Near configured reference', short:'Below configured reference', closed:'No saved shift to compare', unknown:'Schedule needs checking'})[v]}</span>`;
 const shiftHours = c => { if (c === 'OFF') return []; const s = W.SHIFTS[c], o = []; for (let h = 0; h < 24; h++) { const m = h * 60 + 30; if (m >= s.s && m < Math.min(s.e, 1440)) o.push(h); } return o; };
 const reqVerdict = r => r.status === 'Pending' ? W.worst(W.reqCoverage(r)) : 'ok';
 /* one colour rule for targets: on target = ok · just missed = warn (adherence within 2 pts, absence within 25% over) · further = bad */
@@ -3118,7 +3123,7 @@ function pRequests() {
     <button class="btn" data-a="reqRefresh" ${scheduleReadBusy ? 'disabled' : ''}>${scheduleReadBusy ? 'Reading Teams…' : 'Refresh Teams requests'}</button><div class="seg">${['Pending','Decided'].map(k => `<button class="${S.reqTab === k ? 'on' : ''}" data-a="reqTab" data-v="${k}">${k} <span class="num" style="opacity:.6">${W.REQ.filter(x => accOk(W.AGI[x.agent]) && (k === 'Pending' ? x.status === 'Pending' : x.status !== 'Pending')).length}</span></button>`).join('')}</div></div>
   ${DB.on ? `<div class="note">${W.LIVE.accs.filter(inScope).map(acc => {const q=(DB.requests || {})[acc];return esc(W.ACC[acc].name) + ': ' + (!q ? 'requests not checked yet' : q.err ? esc(q.err) : q.count + ' requests · checked ' + esc(q.at) + (q.unmatched ? ' · ' + q.unmatched + ' could not be matched to the roster' : ''));}).join(' · ')}</div>` : ''}
   <div class="cols c12"><div><p class="meta" style="margin:0 0 8px">${S.reqTab === 'Pending' ? 'Soonest leave first' : 'Most recent decision first'} · keys: <kbd>j</kbd>/<kbd>k</kbd> move, <kbd>a</kbd> approve, <kbd>d</kbd> decline, <kbd>u</kbd> undo</p>${list.length > 60 ? `<p class="meta" style="margin:0 0 8px">Showing the first 60 of ${list.length}. Narrow the account or location to see the rest.</p>` : ''}${list.slice(0, 60).map(x => { const a = W.AGI[x.agent], v = reqVerdict(x); return `<button class="rq v-${x.status === 'Pending' ? v : x.status === 'Approved' ? 'ok' : 'short'} ${x.id === S.sel ? 'on' : ''}" data-a="selReq" data-v="${x.id}">
-      <div class="top2"><span class="nm">${esc(a.name)}</span>${x.status === 'Pending' ? (v === 'short' ? vPill(v) : v === 'tight' ? '<span class="meta" title="Approving leaves the station exactly at its minimum">at minimum</span>' : '') : `<span class="pill ${x.status === 'Approved' ? 'ok' : 'bad'}">${esc(x.status)}</span>`}</div>
+      <div class="top2"><span class="nm">${esc(a.name)}</span>${x.status === 'Pending' ? (['short','unknown','closed'].includes(v) ? vPill(v) : v === 'tight' ? '<span class="meta" title="Approving leaves the station exactly at its minimum">at minimum</span>' : '') : `<span class="pill ${x.status === 'Approved' ? 'ok' : 'bad'}">${esc(x.status)}</span>`}</div>
       <div class="meta">${esc(lobName(a.key))} · ${esc(x.reason)} · ${fmtS(x.from)}${x.dates.length > 1 ? '–' + fmtS(x.to) : ''} · ${x.dates.length} day${x.dates.length > 1 ? 's' : ''}</div>
       <div class="meta">${PEND[x.id] ? `<b>${esc(PEND[x.id].label)}</b> in <span data-pend="${x.id}">10 s</span> · Undo with <kbd>u</kbd>` : `Teams · received ${esc(x.received.slice(5).replace('-', '/'))}`}</div></button>`; }).join('') || '<div class="empty panel">No requests here.</div>'}</div>
     <div>${r ? reqDetail(r) : '<div class="panel empty">Select a request.</div>'}</div></div>`;
@@ -3133,13 +3138,14 @@ function reqDetail(r) {
     <dl class="kv"><dt>Request</dt><dd><b>${esc(r.reason)}</b> · ${r.dates.map(d => fmtD(d)).join(', ')}</dd><dt>Source</dt><dd>${r.id} · Microsoft Teams · ${esc(r.received)}</dd>
       ${r.status !== 'Pending' ? `<dt>Decision</dt><dd>${esc(r.status)} by ${esc(r.decidedBy)} · ${esc(r.decidedAt)}${r.decisionNote ? ' · ' + esc(r.decisionNote) : ''}</dd>` : ''}</dl>
     ${r.note ? `<div class="q">“${esc(r.note)}”</div>` : ''}
+    ${C.some(x=>!x.shiftKnown)?'<div class="note warn"><b>Schedule information is incomplete.</b> Missing shifts are not confirmed rest days. Refresh Teams schedules for the request dates, then review coverage before deciding. No staffing recommendation is made for dates without a saved shift.</div>':''}
     <h2 style="margin:16px 0 8px">Coverage per day · ${esc(lobName(a.key))}</h2>
     <div class="tw"><table class="wrapth"><thead><tr><th>Date</th><th>Shift</th><th class="n">Sched.</th><th class="n">Off</th><th class="n">Other pending</th><th class="n">${r.status === 'Pending' ? 'HC if approved' : 'HC'}</th><th class="n">Required</th><th class="n">PTO slots left</th><th>Result</th></tr></thead><tbody>
-    ${C.map(x => `<tr><td class="num">${fmtD(x.d)}</td><td>${W.ui.shift(x.shift)}</td><td class="n">${x.sched}</td><td class="n" title="${esc(Object.entries(x.reasons).map(([k, v]) => k + ' ' + v).join(', '))}">${x.off}</td><td class="n">${x.pend}</td><td class="n"><b>${x.after}</b></td><td class="n">${x.req}</td><td class="n" title="${x.al.method === 'schedule' ? x.al.sched + ' scheduled' : x.al.hc + ' station HC'} × ${x.al.pct}% = ${x.al.allow} slots · ${x.al.used} booked · ${x.al.pend} held by other pending">${x.al.open ? `<span class="pill ${x.allocAfter < 0 ? 'bad' : x.allocAfter === 0 ? 'warn' : 'ok'}">${x.allocAfter} of ${x.al.allow}</span>` : '—'}</td><td>${vPill(x.v)}</td></tr>`).join('')}</tbody></table></div>
+    ${C.map(x => `<tr><td class="num">${fmtD(x.d)}</td><td>${x.shiftKnown?W.ui.shift(x.shift):'<span class="pill warn">'+esc(x.shiftLabel)+'</span>'}</td><td class="n">${x.v==='unknown'?'—':x.sched}</td><td class="n" title="${esc(Object.entries(x.reasons).map(([k, v]) => k + ' ' + v).join(', '))}">${x.v==='unknown'?'—':x.off}</td><td class="n">${x.v==='unknown'?'—':x.pend}</td><td class="n"><b>${x.v==='unknown'?'—':x.after}</b></td><td class="n">${x.v==='unknown'?'—':x.req}</td><td class="n" title="${x.al.method === 'schedule' ? x.al.sched + ' scheduled' : x.al.hc + ' station HC'} × ${x.al.pct}% = ${x.al.allow} slots · ${x.al.used} booked · ${x.al.pend} held by other pending">${x.v!=='unknown' && x.al.open ? `<span class="pill ${x.allocAfter < 0 ? 'bad' : x.allocAfter === 0 ? 'warn' : 'ok'}">${x.allocAfter} of ${x.al.allow}</span>` : '—'}</td><td>${vPill(x.v)}${x.scheduleIssue?'<div class="meta">'+esc(x.scheduleIssue)+'</div>':''}</td></tr>`).join('')}</tbody></table></div>
     <p class="foot-note">PTO slots: ${W.ALLOC[a.key].method === 'schedule' ? 'scheduled HC that day' : 'station HC (' + W.LOB[a.key].hc + ')'} × ${W.ALLOC[a.key].pct}%, minimum ${W.ALLOC[a.key].min}${W.ALLOC[a.key].hold ? '; pending requests hold a slot' : ''}. ${C.some(x => x.allocAfter < 0) ? `<b style="color:var(--bad)">Over allocation on ${C.filter(x => x.allocAfter < 0).map(x => fmtS(x.d)).join(', ')}.</b>` : ''}</p>
     ${balanceNote(a,r.reason)}<h2 style="margin:16px 0 4px">Agents per hour ${r.status === 'Pending' ? 'if approved' : ''}</h2><p class="sub" style="margin-bottom:8px">Red = below the minimum of ${W.LOB[a.key].minInt} per interval · underline = this agent's shift hours</p>
     ${C.map(x => `<div style="margin-bottom:10px"><div class="meta" style="margin-bottom:3px">${fmtD(x.d)}${x.lowHours.length ? ` · <span style="color:var(--bad)">below minimum ${x.lowHours.map(h => W.pad(h) + ':00').join(', ')}</span>` : ''}</div>
-      ${W.ui.hours(x.hrAfter, x.open, x.minInt, shiftHours(x.shift))}</div>`).join('')}
+      ${x.v==='unknown'?'<p class="meta">Hourly coverage unavailable until the schedule is verified.</p>':W.ui.hours(x.hrAfter, x.open, x.minInt, shiftHours(x.shift))}</div>`).join('')}
     <div class="cols c2" style="margin:14px 0">
       <div class="panel" style="background:var(--panel2)"><div class="kicker">Last 90 days</div><div style="margin-top:6px">${h.pl} planned · <b style="color:${h.un >= 4 ? 'var(--bad)' : 'inherit'}">${h.un} unplanned</b> days · ${h.ep} episodes</div>
         <div class="meta">${h.rec.filter(x => x.un).slice(-3).map(x => fmtS(x.d) + ' ' + x.reason).join(' · ') || 'No unplanned absence'}</div></div>
