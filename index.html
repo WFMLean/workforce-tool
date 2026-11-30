@@ -1165,7 +1165,7 @@ function reqCoverage(r) {
     let v = verdict(after, c.req); if (v === 'ok' && lowHours.length) v = 'tight';   // daily OK but some intervals under minimum
     const explicit=Object.prototype.hasOwnProperty.call(OV[kOf(a.id,d)]||{},'code');
     const within=!!(a.cap&&d>=a.cap.first&&d<=a.cap.last);
-    const shiftKnown=explicit||!!s.rest||!a.real||s.working||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));
+    const shiftKnown=explicit||!!s.rest||!a.real||patOn(a,d).p!=='NONE'||s.working||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));
     const scheduleIssue=shiftKnown?'':within?'No shift returned for this employee; confirm the rest day in Teams.':a.cap?`Date is outside the read window (${a.cap.first} to ${a.cap.last}); read schedules covering this date.`:'No saved schedule or repeating pattern is available for this employee.';
     if(!shiftKnown)v='unknown';
     const al = allocation(a.key, d, r.id), allocAfter = al.left - takes;
