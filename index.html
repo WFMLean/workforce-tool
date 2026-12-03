@@ -1419,9 +1419,11 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
   const locTxt = labels.location && labels.location !== 'All locations' ? labels.location : locs.length === 1 ? locs[0] : 'All locations';
   const subject = `Daily attendance · ${accTxt} · ${dateTxt}`;
   const time = (v, d) => { v = String(v || ''); return v.startsWith(d + ' ') ? v.slice(d.length + 1) : v; };   // date kept only when the login falls on another day (overnight)
+  // roster leader names: fix all-lower/all-upper spelling; a leader column shows only when someone in that list has one
+  const nm = v => { v = String(v || '').trim(); if (!v || v === '—') return '—'; return v === v.toLowerCase() || v === v.toUpperCase() ? v.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()) : v; };
   const station = x => [locs.length > 1 ? locOf(x.a) : '', LOB[x.a.key]?.station || x.a.lob || ''].filter(Boolean).join(' · ') || '—';
   const base = [['Agent', x => x.a.name]].concat(multiAcc ? [['Account', x => ACC[x.a.acc]?.name || x.a.acc]] : [],
-    [['Station', station], ['Team lead', x => leadOf(x.a) || '—'], ['Shift', x => (multiDay ? x.d + ' ' : '') + shiftLabel(x.shift)]], multiZone ? [['Time zone', x => city(x.zone)]] : []);
+    [['Station', station], ['Team lead', x => nm(leadOf(x.a)), 1], ['Supervisor', x => nm(supOf(x.a)), 1], ['Manager', x => nm((x.a.rosterRow ? x.a.rosterRow.mgr : x.a.mgr) || ''), 1], ['Shift', x => (multiDay ? x.d + ' ' : '') + shiftLabel(x.shift)]], multiZone ? [['Time zone', x => city(x.zone)]] : []);
   const login = [['Login', x => time(x.actualLogin, x.d) || '—'], ['Logout', x => time(x.actualLogout, x.d) || '—']];
   const groups = [
     { k:'absent', t:'No login · shift ended', m:x => x.status === 'absent', cols:base, note:'Please confirm whether these agents worked. No absence is confirmed until validated.', tone:'#B42318' },
@@ -1430,7 +1432,7 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
     { k:'missing', t:'Attendance data unavailable', m:x => x.status === 'missing', cols:base, note:'No attendance record was received for these agents. They are not counted as absent.', tone:'#475467' },
     { k:'present', t:'Login recorded', m:x => x.status === 'present', cols:base.concat(login), tone:'#067647' },
     { k:'upcoming', t:'Starts later', m:x => x.status === 'upcoming', cols:base, tone:'#475467' }
-  ].map(g => ({ ...g, rows:rows.filter(g.m) })).filter(g => want.includes(g.k));
+  ].map(g => { const list = rows.filter(g.m); return { ...g, rows:list, cols:g.cols.filter(c => !c[2] || list.some(x => c[1](x) !== '—')) }; }).filter(g => want.includes(g.k));
   const summary = [['Scheduled', r.scheduled], ['Logged in', r.present], ['No login', r.noLogin], ['On leave', r.leave]].concat(r.missing ? [['No attendance data', r.missing]] : []);
   const intro = `Below is the attendance summary for ${accTxt}${locTxt !== 'All locations' ? ' · ' + locTxt : ''}, ${dateTxt}.`;
   const tzNote = multiZone ? 'Shift times are in each agent’s local time zone.' : `Shift times are ${city(zones[0] || 'America/Bogota')} time.`;
@@ -1438,7 +1440,7 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
   const F = "font-family:'Segoe UI',Calibri,Arial,sans-serif;", ink = 'color:#101828;', mute = 'color:#475467;';
   const td = 'padding:6px 10px;border:1px solid #D0D5DD;font-size:10pt;vertical-align:top;' + ink;
   const th = 'padding:6px 10px;border:1px solid #D0D5DD;font-size:9.5pt;font-weight:600;text-align:left;text-transform:none;letter-spacing:normal;background:#F2F4F7;' + ink;
-  const nw = c => /^(Agent|Team lead|Shift|Login|Logout|Time zone|Category)$/.test(c[0]) ? 'white-space:nowrap;' : '';
+  const nw = c => /^(Agent|Team lead|Supervisor|Manager|Shift|Login|Logout|Time zone|Category)$/.test(c[0]) ? 'white-space:nowrap;' : '';
   const table = (cols, list) => `<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;${F}margin:4px 0 6px 0"><tr>${cols.map(c => `<th style="${th}${nw(c)}">${esc(c[0])}</th>`).join('')}</tr>${list.map(x => `<tr>${cols.map(c => `<td style="${td}${nw(c)}">${esc(c[1](x))}</td>`).join('')}</tr>`).join('')}</table>`;
   const html = `<div style="${F}font-size:10.5pt;${ink}">
 <p style="margin:0 0 10px 0">Hi Team,</p>
