@@ -1781,13 +1781,13 @@ function setInactive(id, on, why) {
   PEOPLE_HOOKS.forEach(f => { try { f(a); } catch (e) { console.error(e); } });
   audit('Roster', on ? 'Marked inactive' : 'Reactivated', a.name, on ? 'Active' : 'Inactive', on ? 'Inactive' : 'Active', why || ''); emit();
 }
-function clearInactiveShifts(id) {
+function clearInactiveShifts(id, note) {
   const a = AGI[id], ds = range(TODAY, addD(TODAY, 41)).filter(d => baseCode(a, d) !== 'OFF');
   ds.forEach(d => logChange(a, d, { kind: 'Shift removed', before: planLabel(sched(a, d).code), after: 'Off', reason: 'Inactive / termed', remark: a.inactiveWhy || '', source: 'Inactive people' }));
   a.pat = [{ from: ANCHOR, p: 'NONE', off: 0 }]; if (a.cap) { Object.keys(a.cap.codes).forEach(d => { if (d >= TODAY) delete a.cap.codes[d]; }); a.cap.last = addD(TODAY, -1); a.cap.weekEnd = addD(TODAY, -1); a.cap.stop = true; }
   Object.keys(OV).forEach(k => { const [i, d] = k.split('|'); if (i === id && d >= TODAY) delete OV[k].code; });
   a.shiftsCleared = true; ds.forEach(d => cellChanged(a, d)); queueSync(a, 'Delete future shifts (inactive)', ds, 'schedule/shifts (delete)');
-  audit('Schedule', 'Future shifts removed', a.name, ds.length + ' shifts', 'none', a.inactiveWhy || 'Inactive'); emit(); return ds.length;
+  audit('Schedule', 'Future shifts removed', a.name, ds.length + ' shifts', 'none', (note ? note + ' · ' : '') + (a.inactiveWhy || 'Inactive')); emit(); return ds.length;
 }
 
 /* ---------- remove / restore an account (kept in an archive so it can come back) ---------- */
@@ -4202,7 +4202,7 @@ function pSchAudit() {
   const flagged = rows.filter(x => x.issues.length), byK = k => rows.filter(x => x.issues.some(i => i.k === k)).length;
   const list = auditExportRows(ws);
   const lobs = W.LOBS.filter(lobOk).map(l => { const r = rows.filter(x => x.a.key === l.key); return { l, n:r.length, ok:r.filter(x => !x.issues.length).length, none:r.filter(x => x.issues.some(i => i.k === 'none')).length }; });
-  return `<div class="head"><div class="grow"><div class="kicker">Find schedule problems · week of ${fmtD(ws)}</div><h1>Schedule <b>audit</b></h1>${loadingNote}<p class="sub">Every active agent should have a schedule each week. Flags: no schedule at all, fewer shifts than usual with no leave to explain it, more than 6 days in a row, and less than 10 h rest between shifts.</p></div>
+  return attritionNote() + `<div class="head"><div class="grow"><div class="kicker">Find schedule problems · week of ${fmtD(ws)}</div><h1>Schedule <b>audit</b></h1>${loadingNote}<p class="sub">Every active agent should have a schedule each week. Flags: no schedule at all, fewer shifts than usual with no leave to explain it, more than 6 days in a row, and less than 10 h rest between shifts.</p></div>
     ${stationPick('audit',spkLobs())}<div class="seg">${[[0,'This week'],[1,'Next week'],[2,'In 2 weeks'],[3,'In 3 weeks']].map(([k, l]) => `<button class="${S.auWk === k ? 'on' : ''}" data-a="auWk" data-v="${k}">${l}</button>`).join('')}</div><button class="btn" data-a="expAu">Export filtered CSV</button></div>
   <div class="strip">
     <div><div class="l">Agents checked</div><div class="v">${rows.length}</div><div class="h">${rows.length - flagged.length} with a clean schedule</div></div>
@@ -4576,8 +4576,24 @@ function sampleAccountSetup(ed) {
 }
 const isTL = () => W.ME.role === 'Team lead';
 const myInactive = () => W.inactiveFlags({ acc:S.acc }).filter(x => inScope(x.a.acc) && (S.loc === 'all' || W.locOf(x.a) === S.loc) && (!isTL() || x.a.tl === W.ME.name || x.a.sup === W.ME.name));
+/* attrition (termed on the roster, resigned, terminated, end of contract): future shifts are removed from Shifts automatically
+   when an Admin or RTA has the tool open. Long-term leave and transfers stay manual. Who was removed is listed in AUTO_OUT. */
+const ATTRITION_WHY = /^(Resigned|Terminated|End of contract|Termed on the master roster|Inactive on the master roster)$/;
+const isAttrition = a => !!a.inactive && (!!a.termed || ATTRITION_WHY.test(a.inactiveWhy || ''));
+const AUTO_OUT = [], AUTO_TRIED = new Set();
+function autoClearAttrition(acc) {
+  if (!(isAdmin() || W.ME.role === 'RTA')) return [];
+  const due = W.inactiveFlags({ acc }).filter(x => x.futureShifts && isAttrition(x.a) && inScope(x.a.acc) && !AUTO_TRIED.has(x.a.id));
+  const done = due.map(x => { AUTO_TRIED.add(x.a.id); const n = W.clearInactiveShifts(x.a.id, 'Removed automatically (attrition)'); const r = { id:x.a.id, name:x.a.name, acc:x.a.acc, why:x.why, n, at:new Date() }; AUTO_OUT.unshift(r); return r; });
+  if (done.length) toast(`Attrition removed from Shifts: ${done.slice(0, 3).map(r => r.name).join(', ')}${done.length > 3 ? ' +' + (done.length - 3) + ' more' : ''}`);
+  return done;
+}
+function attritionNote() {
+  const l = AUTO_OUT.filter(r => inScope(r.acc) && (S.acc === 'all' || r.acc === S.acc)); if (!l.length) return '';
+  return `<div class="note" style="margin:0 0 12px"><b>${l.length} attrition ${l.length === 1 ? 'person' : 'people'} removed from Shifts automatically:</b> ${l.map(r => `${esc(r.name)} <span class="meta">(${esc(r.why)} · ${r.n} shift${r.n === 1 ? '' : 's'})</span>`).join(', ')}. <button class="linkbtn" data-a="go" data-v="inactive">See Inactive people</button></div>`;
+}
 function pInactive() {
-  return `<div class="head"><div class="grow"><div class="kicker">${isTL() ? 'Your team · people whose team lead or supervisor is you' : 'All teams in your accounts'}</div><h1>Inactive <b>people</b></h1><p class="sub">Termed on the master roster or marked inactive. They're left out of every count but stay on this list while Shifts still schedules them.</p></div></div>` + inactiveTab();
+  return `<div class="head"><div class="grow"><div class="kicker">${isTL() ? 'Your team · people whose team lead or supervisor is you' : 'All teams in your accounts'}</div><h1>Inactive <b>people</b></h1><p class="sub">Termed on the master roster or marked inactive. They're left out of every count. Attrition (termed, resigned, terminated, end of contract) has future shifts removed from Shifts automatically; long-term leave and transfers stay manual.</p></div></div>` + attritionNote() + inactiveTab();
 }
 function inactiveTab() {
   const fl = myInactive(), still = fl.filter(x => x.futureShifts > 0), ed = isAdmin() || W.ME.role === 'RTA';
@@ -5207,7 +5223,7 @@ async function dbLoadTeams(p) {
    DB.teams[acc]={st:'ok',loaded:true,people:L.people,shifts:L.shifts,stations:(L.stations||[]).length,secs:Math.round((Date.now()-started)/1000),hist:'ok',
     feedAt:feed&&feed.read_at,feedOk:!!(feed&&feed.ok),feedErr:feed&&!feed.ok?feed.error||'':'',cachedAt:cached.data?cached.data.captured_at:null};
    if(['Admin','RTA','Team lead'].includes(p.role)){await dbSyncPeople();if(F&&DB.peopleOk&&!changes.failed)await dbSaveReaderOriginals(acc,changes.data||[]);}
-   await dbShiftsCheck(acc,J,true);setTimeout(()=>dbSnapshotFacts([acc]),3000);
+   autoClearAttrition(acc);await dbShiftsCheck(acc,J,true);setTimeout(()=>dbSnapshotFacts([acc]),3000);
   }catch(e){DB.teams[acc]={...DB.teams[acc],st:'failed',why:e.message};DB.liveErr=W.ACC[acc].name+': '+e.message;}
   render();
  }));
@@ -5760,9 +5776,10 @@ function pBuilder() {
   const cell = (a, d) => { const s = W.sched(a, d), c = bCode(a, d), dr = B.draft[bKey(a.id, d)] !== undefined, lock = bLocked(a, d);
     return `<td class="bc ${dr ? 'dr' : ''} ${lock ? 'lk' : ''} ${d === TODAY ? 'today' : ''}" role="button" tabindex="0" data-id="${a.id}" data-d="${d}" title="${esc(a.name)} · ${fmtD(d)} · ${c === 'OFF' ? 'Off' + (bReason(a,d) ? '' : ' · no reason recorded') : W.shiftLabel(c)}${lock ? ' · ' + esc(bReason(a,d)) + ' (locked)' : ''}">${!W.scheduleKnown(a,d)&&B.draft[bKey(a.id,d)]===undefined?'<span class="pill warn">No schedule</span>':lock ? abTag(bReason(a,d)) : `<span class="bs" style="${chipStyle(c)}">${c === 'OFF' ? esc(bReason(a,d)||'Off') : W.shiftShort(c)}</span>${c === 'OFF' ? '' : otTag(a, d)}${bPart(a,d)?`<small class="meta" style="display:block">${esc(bReason(a,d))} ${hm(bPart(a,d)[0])}–${hm(bPart(a,d)[1])}${bPart(a,d)[0]>=1440?' +1d':''}</small>`:''}`}</td>`; };
   const changesAll = new Set([...Object.keys(B.draft), ...Object.keys(B.brk), ...Object.keys(B.tags)]).size;
-  const head = `<div class="head"><div class="grow"><div class="kicker">${B.view === 'day' ? 'Day timeline' : 'Week grid'} · times in each person’s Shifts team zone: ${esc([...new Set(ags.map(a=>zoneCity(W.zoneOf(a))))].join(' / '))}</div><h1><b>Edit schedules</b></h1><p class="sub">${B.view === 'day' ? 'One day on a timeline: drag shifts and breaks, and watch staffing per 15 minutes.' : 'Select people, choose a shift time, then use Plot selected days. Click a cell for detailed editing; Shift-drag paints the chosen time.'} Changes stay as a draft until you publish.</p></div>
+  let head = `<div class="head"><div class="grow"><div class="kicker">${B.view === 'day' ? 'Day timeline' : 'Week grid'} · times in each person’s Shifts team zone: ${esc([...new Set(ags.map(a=>zoneCity(W.zoneOf(a))))].join(' / '))}</div><h1><b>Edit schedules</b></h1><p class="sub">${B.view === 'day' ? 'One day on a timeline: drag shifts and breaks, and watch staffing per 15 minutes.' : 'Select people, choose a shift time, then use Plot selected days. Click a cell for detailed editing; Shift-drag paints the chosen time.'} Changes stay as a draft until you publish.</p></div>
     <div class="seg">${[['day','Day'],['week','Week']].map(([k, l]) => `<button class="${B.view === k ? 'on' : ''}" data-a="bView" data-v="${k}">${l}</button>`).join('')}</div>
     ${stationPick('builder', lobs)}<input class="in" id="bQ" data-f="bQ" placeholder="Find employee" aria-label="Find employee" value="${esc(B.q)}" style="width:170px"><button class="btn" data-a="planningCoverage">Staffing view</button><button class="btn" data-a="planningControls">Planning controls</button><button class="btn" data-a="lunchAuditOpen">Review weekly lunch</button><button class="btn" data-a="scheduleTransferExport">Export schedule</button><button class="btn" data-a="scheduleTransferTemplate">Download template</button><button class="btn" data-a="scheduleTransferOpen">Import schedule</button><button class="btn pri" data-a="bPublish" ${changesAll ? '' : 'disabled title="Edit a shift, break or reason first; changes stay a draft until you publish"'}>${changesAll ? 'Publish ' + changesAll : 'Nothing to publish'}</button></div>`;
+  head = attritionNote() + head;
   if(B.view==='day'&&new Set(ags.map(a=>W.zoneOf(a))).size>1)return head+'<p class="note">Choose one location or teams with the same time zone for the day timeline. The Week grid shows each person’s own team time.</p>';
   if (B.view === 'day') return head + `<section class="panel bpal"><div class="kicker" style="margin-bottom:6px">Shift for double-click</div><div class="bchips">${bPaletteCodes(tpl, use, 8).map(c => chip(c, tpl.indexOf(c) < 9 ? tpl.indexOf(c) + 1 : '')).join('')}</div>${bTimePicker(tpl)}</section><section class="panel" style="padding:12px">${ganttView(ags)}</section>` + barHtml(changesAll);
   return head + `<div class="head" style="margin-top:-8px">
@@ -6311,7 +6328,7 @@ const A = {
   inAsk: el => { const a = W.AGI[el.dataset.v]; a.tlAsked = true; W.audit('Roster', 'Removal requested by team lead', a.name, '', 'Asked WFM to remove future shifts', a.inactiveWhy || ''); toast('WFM notified in Teams · they will remove the shifts'); render(); },
   inClear: el => { const n = W.clearInactiveShifts(el.dataset.v); toast(`${n} future shift${n === 1 ? '' : 's'} removed · deletion sent to Shifts`); render(); },
   inReact: el => { W.setInactive(el.dataset.v, false); toast('Reactivated · counted again in schedule and reports'); render(); },
-  inMark: () => { const id = $('inWho').value; if (!id) { toast('Pick the person first'); $('inWho').focus(); return; } W.setInactive(id, true, $('inWhy').value); toast(`${W.AGI[id].name} marked inactive · removed from ABS and schedule`); render(); },
+  inMark: () => { const id = $('inWho').value; if (!id) { toast('Pick the person first'); $('inWho').focus(); return; } W.setInactive(id, true, $('inWhy').value); const out = autoClearAttrition(); if (!out.length) toast(`${W.AGI[id].name} marked inactive · removed from ABS and schedule`); render(); },
   accRemove: el => { const a = W.ACC[el.dataset.v], n = W.AG.filter(x => x.acc === a.id).length;
     open(`Remove ${esc(a.name)}?`, `<p>${n} people, ${W.LOBS.filter(l => l.acc === a.id).length} stations, their schedules, requests, swaps and history leave every page and report.</p>
       <div class="note" style="margin-bottom:10px">It's archived, not deleted. You can restore it from <b>Roster &amp; Teams → Accounts</b>. Nothing changes in Shifts or Teams.</div>
@@ -6721,7 +6738,7 @@ function readRoster(f) {
         const rr = XLSX.utils.sheet_to_json(wb.Sheets['Active Roster'], { defval:'' }), na = v => { v = String(v ?? '').trim(); return !v || /^n\/?a$/i.test(v) ? '' : v; };
         if (rr.length && 'HC Status' in rr[0] && 'Name' in rr[0]) {
           const rows = rr.filter(r => na(r['Name'])).map(r => ({ name:na(r['Name']), email:na(r['LSG email']).toLowerCase(), status:na(r['Status']), hcStatus:na(r['HC Status']), site:na(r['LSG Branch']), division:na(r['Division']), station:na(r['Station/Team']), subAccount:na(r['Sub Account']), position:na(r['Position']), tl:na(r['Team Lead']) || na(r['Supervisor']), teamLead:na(r['Team Lead']), sup:na(r['Supervisor']), ssup:na(r['Sr Supervisor']), mgr:na(r['LSG Manager']) || na(r['CWW Manager']) }));
-          S.rosterRes = W.importRoster(rows, $('rosterAcc') ? $('rosterAcc').value : 'CRN', f.name); S.rosterDiff = null; S.upInfo = '';
+          S.rosterRes = W.importRoster(rows, $('rosterAcc') ? $('rosterAcc').value : 'CRN', f.name); S.rosterDiff = null; S.upInfo = ''; autoClearAttrition();
           if(DB.on){const acc=$('rosterAcc') ? $('rosterAcc').value : 'CRN',{error:re}=await DB.sb.from('wft_settings').upsert({key:'roster:'+acc,value:{file:f.name,at:new Date().toISOString(),by:W.ME.name,rows},updated_by:W.ME.name,updated_at:new Date().toISOString()});
             if(re){toast('Roster mapped in this session, but the file was not saved: '+re.message);return render();}
             const saved=await dbSyncPeople();if(!saved){toast('Roster saved, but people were not updated: '+DB.err);return render();}}
