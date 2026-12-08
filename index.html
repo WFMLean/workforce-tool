@@ -597,6 +597,7 @@ a.btn{text-decoration:none}
 .bcopy{min-height:24px;min-width:24px}
 td.c,th.c{text-align:center;padding-left:3px;padding-right:3px}
 td.iss .pill{white-space:normal;margin:1px 0}
+tr.prevrow td{border-top:0;padding-top:0;opacity:.85}tr.prevrow .sc{opacity:.7}
 .strip .l{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.3}
 .tw.tall{max-height:560px;overflow:auto}
 .tm-send{margin-top:4px}
@@ -1617,6 +1618,14 @@ function scheduleAudit(ws, f = {}) {
     if (patOn(a, ws).p === 'NONE' && work.length && !a.cap) issues.push({ k: 'manual', t: 'No pattern: shifts entered by hand' });
     return { a, ss, work: work.length, pattern: a.cap ? 'CAP' : patOn(a, ws).p, issues };
   });
+}
+/* most recent earlier week (before ws) in which the agent worked: shown in the audit so the schedule can be copied back in */
+function lastSchedule(a, ws, back = 8) {
+  for (let i = 1; i <= back; i++) {
+    const w = addD(ws, -7 * i), ss = range(w, addD(w, 6)).map(d => sched(a, d));
+    if (ss.some(s => s.working)) return { ws: w, ss, work: ss.filter(s => s.working).length };
+  }
+  return null;
 }
 
 /* ---------- what-if (nothing is changed; projections only) ---------- */
@@ -2796,7 +2805,7 @@ global.WF = {
   scheduleKnown,validateAbsenceWindow,absenceMinutes,paidMin,supervisorIds, teamLeadIds, leaderIds, sched, baseCode, patOn, shiftLabel, shiftShort, ensureTemplate, patternFromAgent, allocation, setAlloc, login, createUser, setUser, resetPw,
   LOCNAME, LOCF, locOf, setLoc: v => { LOCF.v = v; emit(); }, loginStamp, loginImportMatcher, loginOrder, breakPlan, postBreaks, publishDraft, defaultBreaks, breaksOf, paidMin, ARCHIVE, removeAccount, restoreAccount, inactiveFlags, setInactive, clearInactiveShifts, ROSTERS, importRoster, enrichFromRoster, loginKnown, importLogins, importTimesheet, isProjected, rollPreview, runRoll, setPub, tShort, swapVerdict, processSwap, acceptSwap,
   swapMap, swapCheck, decideSwap, setSwapRule, swapDates, swapHolds,
-  rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, whatIf, addAccount,
+  rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, lastSchedule, whatIf, addAccount,
   diffAgainst, teamsDiff, applyDiff, outList, dailyOut, dailyOutText, dailyOutEmail, requestDecisionLabel, requestSyncNote, normalizeTeamMap, sendNotify, logins, adh, lateComparison, live, cov, reqCoverage, worst, verdict, absStats, plannedPtoStats, adhStats,
   approve, deny, dailyFiltered, editCell, assignPattern, publishAll, retry, setCfg, savePattern, audit, absPatterns, buildFacts, setArrival, applySavedArrivals, arrivalOf, onArrival: f => ARR_HOOKS.push(f), isLate, lateRuleText, applyRules, saveTemplate, applySavedTemplates, onTemplate: f => TEMPLATE_HOOKS.push(f),
   onChange: f => listeners.push(f), onAudit: f => AUD_HOOKS.push(f),
@@ -4179,6 +4188,12 @@ function userDrawer(u) {
 }
 
 /* ---------- SCHEDULE AUDIT ---------- */
+function prevRow(a, ws) {
+  const p = W.lastSchedule(a, ws);
+  if (!p) return `<tr class="prevrow"><td></td><td colspan="12" class="meta">Last schedule: none found in the 8 weeks before ${fmtD(ws)}.</td></tr>`;
+  return `<tr class="prevrow"><td></td><td colspan="2" class="meta">Last schedule · week of ${fmtD(p.ws)}</td><td><button class="btn sm" data-a="auCopyPrev" data-v="${esc(a.id)}" title="Copy this week's shifts as text">Copy</button></td>
+    ${p.ss.map(s => `<td class="c">${s.absence ? abTag(s.absence.reason) : s.code !== 'OFF' ? W.ui.shift(s.code) : '<span class="meta">—</span>'}</td>`).join('')}<td class="n meta">${p.work}</td><td></td></tr>`;
+}
 const ISSUE = { none:['No schedule loaded','warn'], short:['Fewer shifts','warn'], long:['Too many days in a row','warn'], rest:['Rest under 10 h','bad'], manual:['No pattern','info'] };
 function pSchAudit() {
   const ws = addD(weekStart(TODAY), 7 * S.auWk), rows = auditRows(ws);
@@ -4202,7 +4217,7 @@ function pSchAudit() {
       <div class="tw"><table><thead><tr><th></th><th>Agent</th><th>LOB · TL</th><th>Pattern</th>${range7(ws).map(d => `<th class="c">${W.DOW[dow(d)]} ${W.parse(d).getDate()}</th>`).join('')}<th class="n">Shifts</th><th>Issues</th></tr></thead><tbody>
       ${list.map(x => `<tr><td><input type="checkbox" data-a="auPick" data-v="${x.a.id}" ${S.auPick.has(x.a.id) ? 'checked' : ''} aria-label="Select ${esc(x.a.name)}"></td><td class="nm">${esc(x.a.name)}${x.a.isNew ? ' <span class="pill info">new</span>' : ''}</td><td><div>${esc(lobName(x.a.key))}</div><div class="meta">${esc(x.a.tl)}</div></td>
         <td class="meta">${esc(W.PATTERNS[x.pattern].name)}</td>${x.ss.map(s => `<td class="c">${s.absence ? abTag(s.absence.reason) : x.work || s.code !== 'OFF' ? W.ui.shift(s.code) : '<span class="meta" title="No shift in Shifts">—</span>'}</td>`).join('')}<td class="n">${x.work}</td>
-        <td class="iss">${x.issues.map(i => `<span class="pill ${ISSUE[i.k][1]}" title="${esc(i.t)}">${esc(i.t)}</span>`).join(' ')}</td></tr>`).join('') || '<tr><td colspan="13"><div class="empty">Nothing flagged for this week. Every agent has a valid schedule.</div></td></tr>'}</tbody></table></div></section>
+        <td class="iss">${x.issues.map(i => `<span class="pill ${ISSUE[i.k][1]}" title="${esc(i.t)}">${esc(i.t)}</span>`).join(' ')}</td></tr>${prevRow(x.a, ws)}`).join('') || '<tr><td colspan="13"><div class="empty">Nothing flagged for this week. Every agent has a valid schedule.</div></td></tr>'}</tbody></table></div></section>
     <section class="panel"><h2 style="margin-bottom:8px">Completeness by LOB</h2><table><thead><tr><th>LOB</th><th class="n">Agents</th><th class="n">Clean</th><th class="n">No schedule</th><th style="width:30%"></th></tr></thead><tbody>
       ${lobs.map(x => `<tr><td class="nm">${esc(x.l.name)}</td><td class="n">${x.n}</td><td class="n">${x.ok}</td><td class="n" style="color:${x.none ? 'var(--bad)' : 'inherit'}">${x.none || ''}</td><td><div class="bar"><b style="width:${x.n ? x.ok / x.n * 100 : 0}%"></b></div></td></tr>`).join('')}</tbody></table>
       <p class="foot-note">This check runs each time this page opens and covers the next 3 weeks. New people imported from the roster or Teams start with no pattern and show up here until one is assigned.</p></section></div>`;
@@ -5664,7 +5679,8 @@ function gScroll() { const w = $('gwrap'); if (!w) return; const ags = bAgents()
 const shiftHue = c => { const m = W.SHIFTS[c].s % 1440; return m < 420 ? 185 : m < 570 ? 215 : m < 720 ? 245 : m < 1020 ? 275 : 230; };
 const chipStyle = c => c === 'OFF' ? 'background:transparent;color:var(--ink3);box-shadow:inset 0 0 0 1px var(--line2)' : `background:hsl(${shiftHue(c)} 58% ${W.SHIFTS[c].s % 1440 >= 1260 || W.SHIFTS[c].s % 1440 < 300 ? 20 : 28}%);color:#fff`   /* ≥4.5:1 white text for every hue (yellow at 42% was 3.2:1) */;
 const bDays = () => range(B.from, addD(B.from, B.len - 1));
-const bAgents = () => { const ks = new Set(B.lobs), q = B.q.toLowerCase(), l = W.AG.filter(a => ks.has(a.key) && !a.inactive && (!q || a.name.toLowerCase().includes(q)));
+const bNoSched = (a, ds = bDays()) => !ds.some(d => W.sched(a, d).working);   // saved schedule only, so people stay listed while their copied shifts are still a draft
+const bAgents = () => { const ks = new Set(B.lobs), q = B.q.toLowerCase(), ds = B.noSch ? bDays() : null, l = W.AG.filter(a => ks.has(a.key) && !a.inactive && (!q || a.name.toLowerCase().includes(q)) && (!ds || bNoSched(a, ds)));
   return ks.size > 1 ? l.sort((x, y) => lobName(x.key).localeCompare(lobName(y.key)) || x.name.localeCompare(y.name)) : l; };
 const bGroupHead = (ags, i, cols) => B.lobs.length > 1 && (i === 0 || ags[i - 1].key !== ags[i].key) ? (cols ? `<tr class="bgrp"><td colspan="${cols}">${esc(lobName(ags[i].key))} <span class="meta">· ${ags.filter(x => x.key === ags[i].key).length}</span></td></tr>` : `<div class="ggrp">${esc(lobName(ags[i].key))} <span class="meta">· ${ags.filter(x => x.key === ags[i].key).length}</span></div>`) : '';
 const bLobNames = () => B.lobs.map(k => W.LOB[k] ? W.LOB[k].name : k);
@@ -5759,6 +5775,8 @@ function pBuilder() {
   <section class="panel" style="margin-bottom:12px"><div class="bcov">${cv.map(x => `<button class="bday ${x.d === dsel.d ? 'on' : ''} ${x.req && x.n < x.req ? 'short' : x.req && x.n < x.req + 2 ? 'tight' : 'ok'}" data-a="bDay" data-v="${x.d}"><span>${W.DOW[dow(x.d)]} ${W.parse(x.d).getDate()}</span><b>${x.n}<small>/${x.req || '–'}</small></b></button>`).join('')}</div>
     <details style="margin-top:8px" ${S.bHours ? 'open' : ''} ontoggle="S.bHours = this.open"><summary class="meta" style="cursor:pointer">Scheduled people by hour · ${fmtD(dsel.d)} · ${dsel.hr.filter((n, i) => dsel.open[i] && n < dsel.minInt).length ? `<span style="color:var(--warn)">${dsel.hr.filter((n, i) => dsel.open[i] && n < dsel.minInt).length} hours below the configured reference of ${dsel.minInt} (not volume based)</span>` : `every open hour at or above the configured reference of ${dsel.minInt}`} · click to ${S.bHours ? 'hide' : 'show'}</summary>${W.ui.hours(dsel.hr, dsel.open, dsel.minInt)}</details></section>
   <div class="btool"><label class="nowrap"><input type="checkbox" data-a="bSelAll" ${ags.length && ags.every(a => B.sel.has(a.id)) ? 'checked' : ''}> All</label><span class="meta">${B.sel.size} selected in this view</span><button class="btn sm pri" data-a="bPlot" ${B.sel.size ? '' : 'disabled title="Tick people in the grid first"'}>Plot selected days</button>
+    <button class="btn sm ${B.noSch ? 'pri' : ''}" data-a="bNoSch" aria-pressed="${!!B.noSch}" title="Show only people with no saved shifts in this period">${B.noSch ? '✓ ' : ''}No schedule only</button>
+    <button class="btn sm" data-a="bCopyLast" title="For ${B.sel.size ? 'the selected people' : 'everyone shown'}: copy their most recent worked week (up to 8 weeks back) into this period">⧉ Copy last schedule</button>
     <button class="btn sm" data-a="bCopyWeek" title="Copy the previous ${B.len === 7 ? 'week' : '2 weeks'} into this period for ${B.sel.size ? 'the selected people' : 'everyone shown'}">⧉ Copy previous ${B.len === 7 ? 'week' : '2 weeks'}</button>
     <button class="btn sm" data-a="bSendWeek" title="Send every working day shown, from today on, to Teams Shifts for ${B.sel.size ? 'the selected people' : 'everyone shown'}, even days the tool already shows">⇪ Send ${B.len === 7 ? 'week' : '2 weeks'} to Teams</button>
     </div><details class="how" style="margin:0 0 10px"><summary>More weekly tools · patterns, copy / paste, swap and off days</summary><div class="btool" style="margin-top:8px">
@@ -6254,6 +6272,11 @@ const A = {
   bCopyWeek: () => { const b = [], ids = B.sel.size ? [...B.sel] : bAgents().map(a => a.id), n = { leave:0, none:0 }, pl = x => x === 1 ? '' : 's';
     ids.forEach(id => { const a = W.AGI[id]; bDays().forEach(d => { const src = addD(d, -B.len), c = bCopySource(a, src); if (bLocked(a, src)) n[c == null ? 'none' : 'leave']++; if (c != null) bSet(b, id, d, c); }); });
     bCommit(b); toast(`Copied the previous ${B.len === 7 ? 'week' : '2 weeks'} · ${b.length} cells changed${n.leave ? ` · ${n.leave} leave day${pl(n.leave)} copied as the usual shift` : ''}${n.none ? ` · ${n.none} leave day${pl(n.none)} left as is (no usual shift on record)` : ''}`); render(); },
+  bNoSch: () => { B.noSch = !B.noSch; B.sel.clear(); render(); },
+  bCopyLast: () => { const b = [], ids = B.sel.size ? [...B.sel] : bAgents().map(a => a.id), missing = [];
+    ids.forEach(id => { const a = W.AGI[id], p = a && W.lastSchedule(a, B.from); if (!p) return a && missing.push(a.name);
+      bDays().forEach(d => { const src = addD(p.ws, W.diffD(weekStart(d), d)), c = bCopySource(a, src); if (c != null) bSet(b, id, d, c); }); });
+    bCommit(b); toast(`Copied last schedule for ${ids.length - missing.length} ${ids.length - missing.length === 1 ? 'person' : 'people'} · ${b.length} cells${missing.length ? ` · no earlier schedule for ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ' +' + (missing.length - 3) : ''}` : ''}. Review, then publish.`); render(); },
   bApplyPat: () => { const P = W.PATTERNS[$('bPat').value], b = []; B.sel.forEach(id => bDays().forEach((d, i) => bSet(b, id, d, P.w.length === 7 ? P.w[dow(d)] : P.w[((Math.floor(W.diffD(B.from, d) / 7)) % 2) * 7 + dow(d)]))); bCommit(b); toast(`${P.name} applied to ${B.sel.size} · ${b.length} cells`); render(); },
   bSwap: () => { const prev = B.sw || {}; B.sw = { mode:B.sel.size === 2 ? 'people' : 'weeks', w:prev.w || { 0:true, 7:false }, first:prev.first ?? 0, dows:prev.dows || new Set([0, 1, 2, 3, 4, 5, 6]) };
     open('Swap schedules', bSwapBody(), `<button class="btn" data-a="close">Cancel</button><button class="btn pri" data-a="bSwapGo">Add swap to draft</button>`); },
@@ -6465,6 +6488,12 @@ const A = {
   auWk: el => { S.auWk = +el.dataset.v; S.auPick.clear(); render(); },
   auF: el => { S.auF = el.dataset.v; render(); },
   auPick: el => { el.checked ? S.auPick.add(el.dataset.v) : S.auPick.delete(el.dataset.v); render(); },
+  auCopyPrev: async el => { const a = W.AG.find(x => x.id === el.dataset.v), ws = addD(weekStart(TODAY), 7 * S.auWk), p = a && W.lastSchedule(a, ws); if (!p) return toast('No earlier schedule found');
+    const text = `${a.name} · last schedule, week of ${fmtD(p.ws)}\n` + p.ss.map(s => `${W.DOW[dow(s.d)]} ${fmtS(s.d)}\t${W.shiftLabel(s.code)}${s.absence ? ' (' + s.absence.reason + ')' : ''}`).join('\n');
+    const done = () => toast(`Copied ${a.name}'s week of ${fmtD(p.ws)} · paste it into Shifts or Excel`);
+    try { await navigator.clipboard.writeText(text); return done(); } catch (e) {}
+    const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
+    const ok = document.execCommand('copy'); t.remove(); ok ? done() : toast('Could not copy. Allow clipboard access for this site and try again.'); },
   auAssign: () => { S.picked = new Set(S.auPick); assignDrawer(); $('asF').value = addD(weekStart(TODAY), 7 * S.auWk); },
   expAu: () => { const ws=addD(weekStart(TODAY),7*S.auWk),rows=auditExportRows(ws);W.ui.csv('schedule-audit-'+ws+'.csv',[['Week','Agent','ID','Account','Site','Station','Team lead','Pattern','Shifts','Issues'],...rows.map(x=>[ws,x.a.name,x.a.id,W.ACC[x.a.acc].name,W.locOf(x.a),x.a.station||(W.LOB[x.a.key]||{}).station||x.a.lob,x.a.tl,W.PATTERNS[x.pattern].name,x.work,x.issues.filter(i=>S.auF==='all'||i.k===S.auF).map(i=>i.t).join('; ')])]);toast(rows.length+' filtered rows downloaded'); },
   wiPreset: el => { S.wi = JSON.parse(JSON.stringify(WI_PRESETS[+el.dataset.v][1])); render(); },
