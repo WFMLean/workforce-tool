@@ -1861,7 +1861,7 @@ addAccount({ id: 'NBG', name: 'NFI BOG', team: 'NFI INDUSTRIES - BOG', teamId: '
 
 
 /* ---------- Shifts time-sheet import: captures an account's real schedule, clock-ins and time off ---------- */
-const TS_MAP = { 'Holiday': 'Holiday/VTO', 'Domestic Calamity': 'Serious domestic calamity', 'Legal Summons': 'Legal Summon', 'Mandatory Rest Days':'Mandatory Rest Day', 'Sick Day':'Medical leave', 'Sick':'Medical leave', 'Bereavement':'Bereavement leave', 'Paid Leave':'Paid PTO', 'Personal Time Off':'Personal time-off', 'School Obligations as Guardian':'School obligation as guardian', 'Early Leave':'Early Out' };
+const TS_MAP = { 'LSG Off':'LSG Rest Day', 'LSG OFF Day':'LSG Rest Day', 'Mandatory Off':'Mandatory Rest Day', 'Madatory Rest day':'Mandatory Rest Day', 'Holiday': 'Holiday/VTO', 'Domestic Calamity': 'Serious domestic calamity', 'Legal Summons': 'Legal Summon', 'Mandatory Rest Days':'Mandatory Rest Day', 'Sick Day':'Medical leave', 'Sick':'Medical leave', 'Bereavement':'Bereavement leave', 'Paid Leave':'Paid PTO', 'Personal Time Off':'Personal time-off', 'School Obligations as Guardian':'School obligation as guardian', 'Early Leave':'Early Out' };
 const TS_UNAPPROVED = { 'Unpaid Leave': 'Personal time-off', 'Time off': 'Paid PTO', 'Other': 'Personal time-off', 'Unjustified Absence': 'Unjustified Leave' };
 const tsName = nm => { nm = String(nm || '').trim(); const r = REASONS.find(x => x.k.toLowerCase() === nm.toLowerCase()); const alias=Object.keys(TS_MAP).find(k=>k.toLowerCase()===nm.toLowerCase()); return (alias?TS_MAP[alias]:null) || (r ? r.k : nm); };   // Teams spells some reasons differently ("Medical Leave")
 /* Teams can hold several shifts for one person on one day (a working day plus an "OT" shift). The tool keeps one shift per day,
@@ -2334,6 +2334,7 @@ function feedMerge(base, F) {
 }
 /* what publishing sends: one request per run of consecutive days for one person (window = those site days, shifts in UTC) */
 function publishPayload(a, dates, teamId) {
+  const blocked=[].concat(dates).filter(d=>sched(a,d).rest);if(blocked.length)throw Error('Rest days are protected: '+blocked.join(', ')+'. LSG Off and Mandatory Off are not working shifts and must not be replaced through shift publishing.');
   const ds = [].concat(dates).sort(), utc = (day, min) => new Date(toUtcMs(a, day, min)).toISOString().replace(/\.\d+Z$/, 'Z');   // account (Shifts team) time zone, not the person's site
   const shifts=ds.map(d=>{const s=sched(a,d);if(!s.working||(s.absence&&fullOff(s)))return null;const activities=validateActivities(breaksOf(a,d,s.code),s.code).map(b=>({displayName:b[4],code:b[5],theme:b[6],startDateTime:utc(d,b[0]),endDateTime:utc(d,b[1]),isPaid:b[3]}));return {start:utc(d,s.s),end:utc(d,s.e),notes:shiftLabel(s.code),label:'Working day',theme:'blue',activities};}).filter(Boolean);
   /* replace = this person's shifts that START on these days (winFrom → winTo). Shifts only lists shifts that sit fully inside the list window,
