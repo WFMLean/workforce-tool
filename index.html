@@ -1508,8 +1508,44 @@ const DAILY_EMAIL_GROUPS = {
 };
 const dailyGroups = mode => DAILY_EMAIL_GROUPS[mode||'exceptions'] || [mode];
 const dailyFiltered = (report, mode) => report.rows.filter(x=>dailyGroups(mode).includes(x.status));
+/* Attendance email rates use only the scoped report rows, never the detail status filter.
+   Unknown attendance and unvalidated no-login findings are not inferred absence reasons. */
+function dailyEmailMetrics(rows) {
+  const m={scheduledMinutes:0,plannedMinutes:0,unplannedMinutes:0,unclassifiedMinutes:0,attendancePresent:0,attendanceAssessed:0,missing:0,pending:0,outside:0,partialUnknown:0,late:[],reasons:{}};
+  const loginMinute=x=>{const v=String(x.actualLogin||''),hit=v.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})$/);return hit?(Date.parse(hit[1]+'T00:00:00Z')-Date.parse(x.d+'T00:00:00Z'))/60000+Number(hit[2])*60+Number(hit[3]):null;};
+  rows.forEach(x=>{
+    const s=x.s||{},reason=x.reason||s.absence?.reason||'',rc=RCFG[reason],span=Math.max(0,(s.e||0)-(s.s||0));
+    if(x.status==='missing')m.missing++;if(x.status==='waiting')m.pending++;if(x.status==='outside')m.outside++;
+    const first=loginMinute(x),segments=span?workSegments(s,s.e):[],start=segments[0]?.[0]??s.s;
+    const late=x.status==='present'&&first!=null?Math.max(0,first-start):null;
+    if(isLate(late))m.late.push({...x,tardyMinutes:late});
+    if(['present','absent'].includes(x.status)){m.attendanceAssessed++;if(x.status==='present')m.attendancePresent++;}
+    if(!span||x.status==='upcoming'||limitFor(x.d,x.a)<s.s)return;
+    let lost=0;
+    if(reason){
+      if(rc?.partial&&!s.absence?.win?.length){
+        if(/late/i.test(reason))lost=first==null?null:Math.max(0,Math.min(span,first-s.s));
+        else {const end=String(x.actualLogout||'').match(/^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})$/);const last=end?(Date.parse(end[1]+'T00:00:00Z')-Date.parse(x.d+'T00:00:00Z'))/60000+Number(end[2])*60+Number(end[3]):null;lost=last==null?null:Math.max(0,Math.min(span,s.e-last));}
+      }else lost=Math.min(span,s.absence?.win?absenceMinutes(s):s.absence?.mins>0?s.absence.mins:span);
+    }
+    if(rc&&!rc.abs){m.scheduledMinutes+=Math.max(0,span-(lost??0));return;}
+    m.scheduledMinutes+=span;
+    if(!reason)return;
+    if(lost==null)m.partialUnknown++;
+    const type=!rc?'unclassified':RTYPE[reason]==='unplanned'?'unplanned':'planned';
+    m[type+'Minutes']+=lost??0;
+    if(type==='unplanned'){const g=m.reasons[reason]||(m.reasons[reason]={reason,days:0,minutes:0,unknown:0});g.days++;g.minutes+=lost??0;if(lost==null)g.unknown++;}
+  });
+  const pct=(n,d)=>d?((n/d)*100).toFixed(1)+'%':'N/A';
+  m.attendance=pct(m.attendancePresent,m.attendanceAssessed);
+  m.planned=pct(m.plannedMinutes,m.scheduledMinutes);m.unplanned=pct(m.unplannedMinutes,m.scheduledMinutes);
+  m.absence=pct(m.plannedMinutes+m.unplannedMinutes+m.unclassifiedMinutes,m.scheduledMinutes);
+  m.tardiness=pct(m.late.length,rows.filter(x=>x.status==='present').length);
+  return m;
+}
 function dailyOutEmail(r, labels = {}, opt = {}) {
   const want = dailyGroups(opt.mode);
+  const metrics=dailyEmailMetrics(r.rows||[]), hours=n=>(n/60).toFixed(2);
   const rows = r.rows || [], accs = [...new Set(rows.map(x => x.a.acc))], zones = [...new Set(rows.map(x => x.zone))], days = [...new Set(rows.map(x => x.d))];
   const locs = [...new Set(rows.map(x => locOf(x.a)))], multiAcc = accs.length > 1, multiZone = zones.length > 1, multiDay = days.length > 1;
   const city = z => String(z || '').split('/').pop().replace(/_/g, ' ');
@@ -1523,7 +1559,7 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
   const nm = v => { v = String(v || '').trim(); if (!v || v === '—') return '—'; return v === v.toLowerCase() || v === v.toUpperCase() ? v.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()) : v; };
   const station = x => [locs.length > 1 ? locOf(x.a) : '', LOB[x.a.key]?.station || x.a.lob || ''].filter(Boolean).join(' · ') || '—';
   const base = [['Agent', x => x.a.name]].concat(multiAcc ? [['Account', x => ACC[x.a.acc]?.name || x.a.acc]] : [],
-    [['Station', x => x.org?.team || station(x)], ['Division', x => x.org?.division || x.a.division || x.a.rosterRow?.division || '—', 1], ['Team lead', x => nm(leadOf(x.a)), 1], ['Supervisor', x => nm(supOf(x.a)), 1], ['Manager', x => nm((x.a.rosterRow ? x.a.rosterRow.mgr : x.a.mgr) || ''), 1], ['Shift', x => (multiDay ? x.d + ' ' : '') + shiftLabel(x.shift)]], multiZone ? [['Time zone', x => city(x.zone)]] : []);
+    [['Station', x => x.org?.team || station(x)], ['Reason', x => x.reason || 'No reason recorded'], ['Division', x => x.org?.division || x.a.division || x.a.rosterRow?.division || '—', 1], ['Team lead', x => nm(leadOf(x.a)), 1], ['Supervisor', x => nm(supOf(x.a)), 1], ['Manager', x => nm((x.a.rosterRow ? x.a.rosterRow.mgr : x.a.mgr) || ''), 1], ['Shift', x => (multiDay ? x.d + ' ' : '') + shiftLabel(x.shift)]], multiZone ? [['Time zone', x => city(x.zone)]] : []);
   const login = [['Login', x => time(x.actualLogin, x.d) || '—'], ['Logout', x => time(x.actualLogout, x.d) || '—']];
   const groups = [
     { k:'absent', t:'No login · shift ended', m:x => x.status === 'absent', cols:base, note:'Please confirm whether these agents worked. No absence is confirmed until validated.', tone:'#B42318' },
@@ -1534,7 +1570,11 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
     { k:'present', t:'Login recorded', m:x => x.status === 'present', cols:base.concat(login), tone:'#067647' },
     { k:'upcoming', t:'Starts later', m:x => x.status === 'upcoming', cols:base, tone:'#475467' }
   ].map(g => { const list = rows.filter(g.m); return { ...g, rows:list, cols:g.cols.filter(c => !c[2] || list.some(x => c[1](x) !== '—')) }; }).filter(g => want.includes(g.k));
+  if(want.some(k=>['present','absent','waiting','outside'].includes(k)))groups.push({k:'tardy',t:'Tardiness',rows:metrics.late,cols:base.concat(login,[['Minutes late',x=>x.tardyMinutes]]).filter(c=>!c[2]||metrics.late.some(x=>c[1](x)!=='—')),tone:'#B54708',note:'First login compared with the first scheduled working segment, after approved leave. '+lateRuleText()+'.'});
   const summary = [['Scheduled',r.scheduled],['Login recorded',r.present],['Outside shift',r.outside],['No login',r.noLogin],['On leave',r.leave],['No data',r.missing],['Upcoming',r.upcoming]].map(([l,v])=>[l,v??0]);
+  const rates=[['Attendance %',metrics.attendance],['Total ABS %',metrics.absence],['Planned ABS %',metrics.planned],['Unplanned ABS %',metrics.unplanned],['Tardy agent-days',metrics.late.length],['Tardiness %',metrics.tardiness],['Late minutes',metrics.late.reduce((n,x)=>n+x.tardyMinutes,0)]];
+  const rateNote=`Attendance = ${metrics.attendancePresent} login-recorded / ${metrics.attendanceAssessed} assessed agent-days (login recorded or shift ended with verified empty attendance). Missing data (${metrics.missing}), pending no-login (${metrics.pending}), outside-shift logins (${metrics.outside}), leave and upcoming shifts are excluded from this attendance rate; it is provisional when any cases are unresolved. Tardiness % = late / login-recorded agent-days. ABS rates use recorded absence hours / ${hours(metrics.scheduledMinutes)} eligible scheduled hours; rest days and reasons excluded from ABS are removed. Unvalidated no-login cases are not added to ABS. Total ABS includes unclassified recorded reasons (${hours(metrics.unclassifiedMinutes)} h). Unknown partial absence duration: ${metrics.partialUnknown}. Totals cover the full selected scope, before the detail status filter.`;
+  const reasonRows=Object.values(metrics.reasons).sort((a,b)=>b.minutes-a.minutes||a.reason.localeCompare(b.reason));
   const intro = `Below is the attendance summary for ${accTxt}${locTxt !== 'All locations' ? ' · ' + locTxt : ''}, ${dateTxt}. Totals cover all scheduled agents in scope; details follow the selected view.`;
   const tzNote = multiZone ? 'Shift times are in each agent’s local time zone.' : `Shift times are ${city(zones[0] || 'America/Bogota')} time.`;
   // ---- HTML (inline styles only: Outlook ignores <style> blocks and classes)
@@ -1547,6 +1587,11 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
 <p style="margin:0 0 10px 0">Hi Team,</p>
 <p style="margin:0 0 12px 0">${esc(intro)}</p>
 <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;${F}margin:0 0 14px 0"><tr>${summary.map(([l, v]) => `<td style="padding:8px 16px;border:1px solid #D0D5DD;text-align:center;background:#F9FAFB;white-space:nowrap"><div style="font-size:16pt;font-weight:600;${ink}">${v}</div><div style="font-size:9pt;${mute}">${esc(l)}</div></td>`).join('')}</tr></table>
+<p style="margin:12px 0 4px 0;font-weight:600">Attendance, absence and tardiness</p>
+${table([['Metric',x=>x[0]],['Value',x=>x[1]]],rates)}
+<p style="font-size:9pt;${mute}">${esc(rateNote)}</p>
+<p style="margin:12px 0 4px 0;font-weight:600">Unplanned absence by recorded reason</p>
+${reasonRows.length?table([['Reason',x=>x.reason],['Agent-days',x=>x.days],['Absence hours',x=>hours(x.minutes)],['Duration unknown',x=>x.unknown]],reasonRows):'<p>No recorded unplanned absence reasons in scope.</p>'}
 ${groups.map(g => `<p style="margin:14px 0 2px 0;font-size:11.5pt;font-weight:600;color:${g.tone}">${esc(g.t)} (${g.rows.length})</p>`
   + (g.note && g.rows.length ? `<p style="margin:0 0 4px 0;font-size:9.5pt;${mute}">${esc(g.note)}</p>` : '')
   + (!g.rows.length ? `<p style="margin:0 0 4px 0;font-size:10pt;${mute}">None.</p>` : table(g.cols, g.rows))).join('\n')}
@@ -1555,6 +1600,9 @@ ${groups.map(g => `<p style="margin:14px 0 2px 0;font-size:11.5pt;font-weight:60
 <p style="margin:12px 0 0 0">Regards,<br>Workforce Management</p></div>`;
   // ---- plain text (fallback for clients that drop HTML)
   const lines = ['Hi Team,', '', intro, '', summary.map(([l, v]) => `${l}: ${v}`).join(' | ')];
+  lines.push('',...rates.map(([l,v])=>l+': '+v),'',rateNote,'','UNPLANNED ABSENCE BY RECORDED REASON');
+  if(!reasonRows.length)lines.push('No recorded unplanned absence reasons in scope.');
+  reasonRows.forEach(x=>lines.push(x.reason+' — '+x.days+' agent-days — '+hours(x.minutes)+' absence hours'+(x.unknown?' — duration unknown: '+x.unknown:'')));
   groups.forEach(g => {
     lines.push('', `${g.t.toUpperCase()} (${g.rows.length})`);
     if (g.note && g.rows.length) lines.push(g.note);
