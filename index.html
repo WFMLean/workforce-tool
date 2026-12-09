@@ -4874,6 +4874,24 @@ async function dbSaveClockins(rec, quiet) {
   for (let i = 0; i < rows.length; i += 500) { const { error } = await DB.sb.from('wft_clockins').upsert(rows.slice(i, i + 500)); if (error) { if (quiet) throw new Error('clock-ins not saved: ' + error.message); toast('Clock-ins not saved: ' + error.message); return ok; } ok += Math.min(500, rows.length - i); }
   if (!quiet) toast(`${ok.toLocaleString()} person-days of clock-ins saved for everyone`); return ok;
 }
+/* LOGIN_IMPORT_PERSIST_START */
+async function persistLoginImport(rec) {
+  if(!rec)return false;
+  const count=rec.saved?.length||0;
+  if(!count){rec.storage={status:'empty',saved:0,message:'No matched person-days to save to Supabase.'};return false;}
+  if(!DB.on){rec.storage={status:'session',saved:0,message:'Session only: these logins have not been saved to Supabase. Sign in to the connected tool and upload the file again.'};toast(rec.storage.message);return false;}
+  rec.storage={status:'saving',saved:0,message:'Saving login records to Supabase…'};
+  try {
+    const saved=await dbSaveClockins(rec,true);
+    if(saved!==count)throw new Error('Only '+saved+' of '+count+' person-days were saved.');
+    rec.storage={status:'saved',saved,message:saved.toLocaleString()+' person-days saved to Supabase. They will reload for authorized users when the account is opened.'};
+    toast(rec.storage.message);return true;
+  } catch(e) {
+    rec.storage={status:'failed',saved:0,message:'Supabase save incomplete: '+String(e.message||e)+'. Some batches may already be saved. Keep the source file and retry the upload; the report in this session is not proof of a completed save.'};
+    toast(rec.storage.message);return false;
+  }
+}
+/* LOGIN_IMPORT_PERSIST_END */
 /* SharePoint drop: the flow posts each new Shifts time sheet into wft_drops; an Admin/RTA session imports it with the same reader as the upload */
 const b64u8 = s => { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
 async function dbProcessDrops() {
@@ -5587,6 +5605,7 @@ function loginBanner() {
 }
 function loginDrawer(res) {
   open('Import logins', `<p class="sub" style="margin-bottom:10px">Upload the login / logout report from the account's phone system (ACD). Scheduled hours worked, late logins and the live floor use it for every account and day it covers.</p>
+    ${res?.storage ? '<p class="note" role="status">'+esc(res.storage.message)+'</p>' : ''}
     <div class="cols c2"><div class="field"><label class="f" for="lgAcc">Account</label><select class="in" id="lgAcc" style="width:100%">${W.ACCOUNTS.filter(a=>inScope(a.id)).map(a => `<option value="${a.id}" ${S.acc===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div>
       <div class="field"><label class="f" for="lgFile">File</label><input type="file" id="lgFile" accept=".csv,.xlsx,.xls" data-f="lgFile"></div></div>
     <div class="note" style="margin-bottom:10px"><b>Best source: the Shifts time sheet.</b> In Shifts → ⋯ → <i>Export time sheet</i>. The file (<span class="mono">TimeSheetExport_…xlsx</span>) is recognised automatically and brings the account's people, schedule groups, scheduled shifts, clock-ins and time off in one go. It replaces that account's sample data.</div>
@@ -5615,13 +5634,13 @@ function readTimesheet(raw, hdr, file, accArg, quiet) {
     toff:toff.map(h => [h, typeof r[h] === 'number' ? r[h] : +r[h] || 0]).filter(x => x[1] > 0) })).filter(r => r.name && r.d);
   const acc = accArg || ($('lgAcc') ? $('lgAcc').value : 'CRN');
   const res = W.importTimesheet(rows, acc, file); if (quiet) return res;
-  if (res && res.live) dbSaveClockins(res);
+  if (res && res.live) persistLoginImport(res).then(()=>{render();loginDrawer(res);});
   toast(res.live ? `${W.ACC[acc].name}: ${res.st.clockins.toLocaleString()} clock-ins for ${res.agents} people added · schedules unchanged (they come from Shifts)` : `${W.ACC[acc].name}: ${res.agents} people · ${res.st.shifts} shifts · ${res.st.clockins} clock-ins imported from Shifts`); S.lob = W.LOBS.find(l => l.acc === acc).key; render(); loginDrawer(res);
 }
 function readLogins(f) {
   if (!f) return; if (!window.XLSX) return toast('The Excel reader did not load. Save as CSV and try again.');
   const rd = new FileReader();
-  rd.onload = ev => {
+  rd.onload = async ev => {
     try {
       const wb0 = XLSX.read(ev.target.result, { type:'array' }), tsName = wb0.SheetNames.find(n => /final time clock/i.test(n)) || wb0.SheetNames[0];
       const raw0 = XLSX.utils.sheet_to_json(wb0.Sheets[tsName], { defval:'', raw:true }), h0 = raw0.length ? Object.keys(raw0[0]) : [];
@@ -5652,7 +5671,7 @@ function readLogins(f) {
         open.forEach(x=>rows.push({...x,end:null}));
       } else return toast(`Couldn't find Login / Logout or Event + Timestamp columns. Headers: ${hdr.slice(0, 8).join(', ')}`);
       if (!c.id && !c.email && !c.name) return toast('No Employee ID, Email or Agent name column found');
-      const res = W.importLogins(rows, f.name,accept); toast(`${res.matched} sessions imported${res.unmatched.length ? ' · ' + res.unmatched.length + ' unmatched or invalid' : ''}`); render(); loginDrawer(res);
+      const res = W.importLogins(rows, f.name,accept); await persistLoginImport(res); render(); loginDrawer(res);
     } catch (err) { toast('Could not read that file: ' + err.message); }
   };
   rd.readAsArrayBuffer(f);
