@@ -4732,7 +4732,7 @@ async function dbAfterSignIn() {
   S.lgErr = 'Signed in. Loading your accounts… the first load can take a few minutes…'; render();
   await dbLoadLive(p);
   W.audit('Access', 'Signed in', p.email, '', p.role, 'Supabase Auth');
-  S.lgErr = ''; S.auth = true; S.acc = W.LIVE.accs.length === 1 ? W.LIVE.accs[0] : 'all'; S.page = landingPage();
+  const visibleAccounts = W.ACCOUNTS.filter(a => inScope(a.id)); S.lgErr = ''; S.auth = true; S.acc = visibleAccounts.length === 1 ? visibleAccounts[0].id : 'all'; S.page = landingPage();
   await dbLoadAudit(); dbStartFlowEvents(); if (p.role === 'Admin') await dbLoadUsers(); render();
 }
 /* live data: the portal's synced Crane roster, Shifts schedules and requests, plus the tool's own saved work */
