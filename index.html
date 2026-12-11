@@ -812,9 +812,14 @@ function baseCode(a, d) {
 function scheduleKnown(a,d){const s=sched(a,d),o=OV[kOf(a.id,d)]||{};return o.known===true||Object.prototype.hasOwnProperty.call(o,'code')||s.working||!!s.rest||!a.real||patOn(a,d).p!=='NONE'||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));}
 function validateAbsenceWindow(win,code,rows=[]){if(win==null)return null;const sh=SHIFTS[code];if(code==='OFF'||!Array.isArray(win)||win.length!==2||!win.every(Number.isInteger)||win[0]<sh.s||win[1]>sh.e||win[1]<=win[0])throw Error('Time off must be inside the scheduled shift, with a valid start and end.');if(win[0]===sh.s&&win[1]===sh.e)throw Error('Use Whole day for time off covering the entire shift.');if(rows.some(r=>r[0]<win[1]&&r[1]>win[0]))throw Error('Time off overlaps a break or activity. Adjust those activities first.');return win.slice();}
 const absenceMinutes=s=>s.absence?.win?s.absence.win.reduce((n,w)=>n+Math.max(0,Math.min(s.e,w[1])-Math.max(s.s,w[0])),0):s.absence?Math.max(0,s.e-s.s):0;
+/* Teams scheduleEntityTheme identifiers are retained end to end; hex colours provide local display swatches. */
+const SHIFT_THEMES={white:'#FFFFFF',blue:'#5B9BD5',green:'#70AD47',purple:'#A57BC0',pink:'#E593C5',yellow:'#FFD966',gray:'#A5A5A5',darkBlue:'#264478',darkGreen:'#375623',darkPurple:'#7030A0',darkPink:'#A64D79',darkYellow:'#BF9000',darkRed:'#9C0006',cranberry:'#C50F1F',darkOrange:'#C55A11',bronze:'#A97142',peach:'#F4B183',gold:'#FFC000',lime:'#B5CC18',forest:'#237B4B',lightGreen:'#A9D18E',jade:'#00A36C',lightTeal:'#92D0C2',darkTeal:'#006666',steel:'#6082B6',skyBlue:'#8CC8F0',blueGray:'#7895B2',lavender:'#C8B9E8',lilac:'#D4BBDD',plum:'#864879',magenta:'#C239B3',darkBrown:'#63452C',beige:'#D8C3A5',charcoal:'#404040',silver:'#D9D9D9'};
+const shiftTheme=v=>Object.prototype.hasOwnProperty.call(SHIFT_THEMES,v)?v:'';
+function themeStyle(v){const hex=SHIFT_THEMES[shiftTheme(v)];if(!hex)return '';const c=hex.slice(1).match(/../g).map(x=>{const n=parseInt(x,16)/255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;}),lum=.2126*c[0]+.7152*c[1]+.0722*c[2];return `background:${hex};color:${lum>.179?'#101828':'#FFFFFF'};`;}
+
 function sched(a, d) {
   const o = OV[kOf(a.id, d)] || {}, base = baseCode(a, d), code = o.code || base, sh = SHIFTS[code];
-  return { a, d, code, base, working: code !== 'OFF', s: sh.s, e: sh.e, absence: code !== 'OFF' ? (o.absence || null) : null, rest: code === 'OFF' ? (o.rest || '') : '', restStart:o.restStart,restEnd:o.restEnd,remoteOT:o.remoteOT||[], remoteExtra:o.remoteExtra||[],
+  return { a, d, code, base, working: code !== 'OFF', s: sh.s, e: sh.e, absence: code !== 'OFF' ? (o.absence || null) : null, rest: code === 'OFF' ? (o.rest || '') : '', restStart:o.restStart,restEnd:o.restEnd,theme:shiftTheme(o.shiftTheme)||shiftTheme(a.cap?.themes?.[d]),remoteOT:o.remoteOT||[], remoteExtra:o.remoteExtra||[],
     acts: o.acts || [], remark: o.remark || '', shiftNote: o.shiftNote || '', swap: o.swap || null, changed: !!o.code && o.code !== base, week: weekOf(a, d) ? 'B' : 'A', pattern: patOn(a, d).p };
 }
 
@@ -1294,11 +1299,13 @@ function editCell(id, d, ch) {
   if ('rest' in ch) { if(ch.rest)o.rest=ch.rest;else delete o.rest; }
   if ('remark' in ch) o.remark = ch.remark;
   if ('shiftNote' in ch) { if (ch.shiftNote) o.shiftNote = String(ch.shiftNote).slice(0, 500); else delete o.shiftNote; }
+  if ('theme' in ch) o.shiftTheme=shiftTheme(ch.theme);
   const oldActivities = JSON.stringify(breaksOf(a,d,before.code));
   if ('breaks' in ch) { o.breaks = ch.breaks; o.breaksFor = o.code || baseCode(a,d); o.acts = []; if (ch.fromShifts) o.breaksSrc = 'Shifts'; else delete o.breaksSrc; }
   if (ch.act) (o.acts = o.acts || []).push(ch.act);
   if ('clearActs' in ch) o.acts = [];
   const after = sched(a, d), what = [];
+  if(before.theme!==after.theme)what.push(['Shift colour changed',before.theme||'Not supplied',after.theme||'Not supplied']);
   if ('breaks' in ch && oldActivities !== JSON.stringify(breaksOf(a,d,after.code))) { what.push(['Activities changed', activityText(JSON.parse(oldActivities)), activityText(breaksOf(a,d,after.code))]); logChange(a,d,{kind:'Activities changed',before:activityText(JSON.parse(oldActivities)),after:activityText(breaksOf(a,d,after.code)),source:ch.fromShifts?'Shifts':'Schedule',by:ch.fromShifts?'Shifts':ME.name,reason:ch.reason||''}); }
   if (before.code !== after.code) what.push(['Shift changed', shiftLabel(before.code), shiftLabel(after.code)]);
   if ((before.absence || {}).reason !== (after.absence || {}).reason) what.push([after.absence ? 'Absence logged' : 'Absence removed', before.absence ? before.absence.reason : cellText(before), after.absence ? after.absence.reason : cellText(after)]);
@@ -1308,7 +1315,7 @@ function editCell(id, d, ch) {
   what.forEach(w => audit('Schedule', w[0], `${a.name} · ${fmtS(d)}`, w[1], w[2], [ch.reason, (ch.absence && ch.absence.remark) || ch.remark || (ch.act && ch.act.remark) || ''].filter(Boolean).join(' · ')));
   if (before.code !== after.code) logChange(a, d, { kind: 'Shift change', before: planLabel(before.code), after: planLabel(after.code), reason: ch.reason || '', remark: ch.remark || '', source: ch.fromShifts ? 'Shifts' : 'Schedule', by:ch.fromShifts ? 'Shifts' : ME.name });
   if ((before.absence || {}).reason !== (after.absence || {}).reason) logChange(a, d, after.absence ? { kind: 'Absence', before: planLabel(after.code), after: 'Off · ' + after.absence.reason, reason: after.absence.reason, remark: after.absence.remark, source: 'Schedule' } : { kind: 'Absence removed', before: before.absence.reason, after: planLabel(after.code), reason: ch.reason || '', remark: ch.remark || '', source: 'Schedule' });
-  const shiftSent = 'breaks' in ch || before.code !== after.code || !!ch.act || 'clearActs' in ch || noteChanged || (before.absence || {}).reason !== (after.absence || {}).reason;
+  const shiftSent = 'breaks' in ch || before.code !== after.code || !!ch.act || 'clearActs' in ch || noteChanged || before.theme!==after.theme || (before.absence || {}).reason !== (after.absence || {}).reason;
   if (what.length) cellChanged(a, d, ch.fromShifts);
   if (what.length && shiftSent && d >= accDay(a) && !ch.fromShifts) queueSync(a, after.absence ? 'Create time off' : before.code === after.code && noteChanged ? 'Update shift note' : 'Replace shift', [d], after.absence ? 'schedule/timesOff' : 'schedule/shifts', null, null, !after.absence && after.working ? { notes: after.shiftNote } : null);
   emit();
@@ -1797,7 +1804,7 @@ function activityUtilization(code, rows, target=75) {
   return {paid,productive,nonproductive,percent,target,meets:percent!=null&&percent>=target,excess:Math.max(0,nonproductive-paid*(1-target/100))};
 }
 const paidMin=(a,d,code)=>Math.max(0,activityPaidMin(code,breaksOf(a,d,code))-(sched(a,d).absence?.paid===false?absenceMinutes(sched(a,d)):0));
-function shiftSignature(x) { const act=(x.activities||[]).map(a=>[a.displayName||'',a.code||'',new Date(a.startDateTime).toISOString(),new Date(a.endDateTime).toISOString(),a.isPaid,a.theme||'']).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));return JSON.stringify([new Date(x.startDateTime||x.start).toISOString(),new Date(x.endDateTime||x.end).toISOString(),x.displayName??x.label??'',x.notes||'',act]); }
+function shiftSignature(x) { const act=(x.activities||[]).map(a=>[a.displayName||'',a.code||'',new Date(a.startDateTime).toISOString(),new Date(a.endDateTime).toISOString(),a.isPaid,a.theme||'']).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));return JSON.stringify([new Date(x.startDateTime||x.start).toISOString(),new Date(x.endDateTime||x.end).toISOString(),x.displayName??x.label??'',x.notes||'',shiftTheme(x.theme)||'blue',act]); }
 /* what a person works: times + each activity's times and paid flag. Label, notes and colour are left out: Crane's shifts carry ops' own label
    and notes ("Holiday Working Day", "01:00 PM - 11:00 PM"), so a day only counts as changed when the work changes (publish v4, 2026-11-13) */
 function shiftCoreSignature(x) { const t=v=>new Date(v).toISOString(),act=(x.activities||[]).map(a=>[t(a.startDateTime),t(a.endDateTime),a.isPaid===true]).sort((p,q)=>JSON.stringify(p).localeCompare(JSON.stringify(q)));return JSON.stringify([t(x.startDateTime||x.start),t(x.endDateTime||x.end),act]); }
@@ -1806,8 +1813,8 @@ function publishDraft(changes, note, reason, remark, shiftNote) {        // chan
   changes.forEach(c=>{const a=AGI[c.id];if(a){const code=c.code??sched(a,c.d).code;try{validateActivities(code==='OFF'?[]:(c.breaks??breaksOf(a,c.d,code)),code);const effectiveWindow=c.absenceWindow||(c.tag===undefined?sched(a,c.d).absence?.win?.[0]:null);if(effectiveWindow)validateAbsenceWindow(effectiveWindow,code,c.breaks??breaksOf(a,c.d,code));if(c.absenceWindow) {if(!RCFG[c.tag]||RCFG[c.tag].rest)throw Error('Choose a time-off reason');validateAbsenceWindow(c.absenceWindow,code,c.breaks??breaksOf(a,c.d,code));if(typeof c.absencePaid!=='boolean')throw Error('Choose whether time off is paid.');}}catch(e){throw Error(a.name+' · '+c.d+': '+e.message);}}});
   changes.forEach(c=>{const a=AGI[c.id];if(a&&CFG.scheduleLocks?.[a.acc+'|'+weekStart(c.d)])throw Error('Week of '+weekStart(c.d)+' is finalized for '+ACC[a.acc].name+'. Ask an administrator to reopen it with a reason.');});
   const byA = {};
-  changes.forEach(c => { const a = AGI[c.id]; if (!a) return; const beforeState=sched(a,c.d), before = beforeState.code, oldActivities=breaksOf(a,c.d,before), o = OV[kOf(c.id, c.d)] || (OV[kOf(c.id, c.d)] = {}); const code = c.code ?? before;o.known=true; if (code === baseCode(a, c.d)) delete o.code; else o.code = code; if(code!=='OFF' && c.tag===undefined)delete o.rest; if (c.breaks) { o.breaks = validateActivities(c.breaks,code); o.breaksFor = code; o.acts=[]; delete o.breaksSrc; audit('Schedule','Shift activities updated',a.name+' · '+c.d,activityText(oldActivities),activityText(o.breaks),'Names, times, colours, codes and paid flags'); } if(c.tag!==undefined){if(Number.isFinite(c.dayStart)&&Number.isFinite(c.dayEnd)&&c.dayEnd>c.dayStart){o.restStart=c.dayStart;o.restEnd=c.dayEnd;}const r=RCFG[c.tag];if(r?.rest){o.rest=c.tag;delete o.absence;}else{delete o.rest;if(r)o.absence={reason:c.tag,remark:remark||'',source:c.fullDay===true?'Workforce Tool · whole day':'Workforce Tool',fullDay:c.absenceWindow?false:c.fullDay===true,mins:c.absenceWindow?c.absenceWindow[1]-c.absenceWindow[0]:undefined,win:c.absenceWindow?[c.absenceWindow.slice()]:undefined,paid:c.absenceWindow?c.absencePaid:undefined,by:ME.name,at:stamp()};else delete o.absence;}logChange(a,c.d,{kind:'Day status',before:beforeState.rest||cellText(beforeState),after:c.tag||'Working day',reason:c.tag||'Working day',source:'Edit schedules'});}
-    if (before !== code || c.breaks || c.tag!==undefined) (byA[c.id] = byA[c.id] || []).push([c.d, before, code, !!c.breaks, before !== code, c.tag!==undefined && !!RCFG[c.tag]]);   // only absence/rest reasons stay tool-only; Normal Off and Working day publish
+  changes.forEach(c => { const a = AGI[c.id]; if (!a) return; const beforeState=sched(a,c.d), before = beforeState.code, oldActivities=breaksOf(a,c.d,before), o = OV[kOf(c.id, c.d)] || (OV[kOf(c.id, c.d)] = {}); const code = c.code ?? before;o.known=true;if(c.theme!==undefined)o.shiftTheme=shiftTheme(c.theme); if (code === baseCode(a, c.d)) delete o.code; else o.code = code; if(code!=='OFF' && c.tag===undefined)delete o.rest; if (c.breaks) { o.breaks = validateActivities(c.breaks,code); o.breaksFor = code; o.acts=[]; delete o.breaksSrc; audit('Schedule','Shift activities updated',a.name+' · '+c.d,activityText(oldActivities),activityText(o.breaks),'Names, times, colours, codes and paid flags'); } if(c.tag!==undefined){if(Number.isFinite(c.dayStart)&&Number.isFinite(c.dayEnd)&&c.dayEnd>c.dayStart){o.restStart=c.dayStart;o.restEnd=c.dayEnd;}const r=RCFG[c.tag];if(r?.rest){o.rest=c.tag;delete o.absence;}else{delete o.rest;if(r)o.absence={reason:c.tag,remark:remark||'',source:c.fullDay===true?'Workforce Tool · whole day':'Workforce Tool',fullDay:c.absenceWindow?false:c.fullDay===true,mins:c.absenceWindow?c.absenceWindow[1]-c.absenceWindow[0]:undefined,win:c.absenceWindow?[c.absenceWindow.slice()]:undefined,paid:c.absenceWindow?c.absencePaid:undefined,by:ME.name,at:stamp()};else delete o.absence;}logChange(a,c.d,{kind:'Day status',before:beforeState.rest||cellText(beforeState),after:c.tag||'Working day',reason:c.tag||'Working day',source:'Edit schedules'});}
+    if (before !== code || c.breaks || c.theme!==undefined || c.tag!==undefined) (byA[c.id] = byA[c.id] || []).push([c.d, before, code, !!c.breaks||c.theme!==undefined, before !== code, c.tag!==undefined && !!RCFG[c.tag]]);   // only absence/rest reasons stay tool-only; Normal Off and Working day publish
     if (before !== code && shiftNote && code !== 'OFF') o.shiftNote = String(shiftNote).slice(0, 500);
     if (before !== code && c.swap) o.swap = { with: c.swap }; else if (before !== code) delete o.swap;
     if (before !== code) logChange(a, c.d, c.swap ? { kind: 'Swap', before: planLabel(before), after: planLabel(code), reason: reason || 'Shift swap', remark: [c.swap, remark].filter(Boolean).join(' · '), source: note || 'Schedule manager' } : { kind: 'Shift change', before: planLabel(before), after: planLabel(code), reason: reason || '', remark: remark || '', source: note || 'Schedule manager' }); });
@@ -1815,7 +1822,8 @@ function publishDraft(changes, note, reason, remark, shiftNote) {        // chan
     audit('Schedule', 'Schedule published', a.name, l.map(x => fmtS(x[0]) + ' ' + shiftLabel(x[1])).join('; '), l.map(x => fmtS(x[0]) + ' ' + shiftLabel(x[2]) + (x[3] ? ' (breaks moved)' : '')).join('; '), (note || 'Schedule manager') + (reason ? ' · ' + reason : '') + (remark ? ' · ' + remark : '') + (l.some(x => x[3]) ? ' · activities included in Shifts publishing (flow v3 required)' : ''));
     const sh = l.filter(x => !x[5] && (x[4] || x[3]) && x[0] >= accDay(a));     // Activity-only edits must replace the shift too.
     l.forEach(x => cellChanged(a, x[0]));
-    if (sh.length) queueSync(a, `Publish ${sh.length} shift${sh.length > 1 ? 's' : ''} (start/end${shiftNote ? ' + note' : ''})`, sh.map(x => x[0]), 'schedule/shifts (batch)', null, null, shiftNote ? { notes: String(shiftNote).slice(0, 500) } : null); });
+    if (sh.length) queueSync(a, `Publish ${sh.length} shift${sh.length > 1 ? 's' : ''} (start/end${shiftNote ? ' + note' : ''})`, sh.map(x => x[0]), 'schedule/shifts (batch)', null, null, shiftNote ? { notes: String(shiftNote).slice(0, 500) } : null);
+    for(const rest of ['LSG Rest Day','Mandatory Rest Day']){const dates=l.filter(x=>x[0]>=accDay(a)&&sched(a,x[0]).rest===rest&&x[5]).map(x=>x[0]);if(dates.length)queueSync(a,'Plot '+rest,dates,'schedule/timesOff',null,null,{restOnly:true,restReason:rest});} });
   emit(); const all = Object.values(byA).flat();
   return { people: Object.keys(byA).length, cells: all.length, shifts: all.filter(x => x[4] || x[3]).length, breaksOnly: all.filter(x => !x[4]).length };
 }
@@ -2188,12 +2196,12 @@ function readTeamShifts(accId, J, stOf) {
   const local = iso => toZoneLocal(accId, iso);     // shifts arrive in UTC: shown in the account (Shifts team) time zone
   const codes = {}, days = [], perDay = {}, imported = {}, tagged = {};
   (J.shifts || []).forEach(s => { if (!okT(s.start) || !okT(s.end) || !stOf[s.userId]) return; const origin={acc:accId,shiftsZone:s.sourceTimeZone}, [d, m] = toZoneLocal(origin,s.start), [de, me] = toZoneLocal(origin,s.end), e = me + 1440 * diffD(d, de); if (e <= m) return;   // end read on the wall clock, so a night shift across a DST change keeps its 06:00 end
-    ((perDay[s.userId] = perDay[s.userId] || {})[d] = perDay[s.userId][d] || []).push({ s: m, e, label: s.label, notes: s.notes, activities: readShiftActivities({acc:accId,shiftsZone:s.sourceTimeZone},d,s.activities) }); });
+    ((perDay[s.userId] = perDay[s.userId] || {})[d] = perDay[s.userId][d] || []).push({ s: m, e, label: s.label, notes: s.notes, theme:shiftTheme(s.theme), activities: readShiftActivities({acc:accId,shiftsZone:s.sourceTimeZone},d,s.activities) }); });
   Object.entries(perDay).forEach(([id, byD]) => Object.entries(byD).forEach(([d, list]) => { const { main, others } = mergeDayShifts(list);
     (imported[id]=imported[id]||{})[d]={main,others};
     const reasonParts=list.filter(p=>p.s<main.e && p.e>main.s && RCFG[tsName(p.label)]);
     const reasonPart=reasonParts.find(p=>!RCFG[tsName(p.label)].rest)||reasonParts[0];
-    if(reasonPart)(tagged[id]=tagged[id]||{})[d]={reason:tsName(reasonPart.label),s:reasonPart.s,e:reasonPart.e};
+    if(reasonPart)(tagged[id]=tagged[id]||{})[d]={reason:tsName(reasonPart.label),s:reasonPart.s,e:reasonPart.e,theme:reasonPart.theme};
     (codes[id] = codes[id] || {})[d] = ensureTemplate(main.s, main.e, 'Shifts'); days.push(d); }));
   return { codes, days, imported, tagged };
 }
@@ -2201,6 +2209,7 @@ function readTeamShifts(accId, J, stOf) {
    Leave on a day with no shift adds the usual shift to R.codes / R.days. */
 function readTeamLeave(accId, J, stOf, R) {
   const { codes, days, imported, tagged } = R, local = iso => toZoneLocal(accId, iso), tags = {};
+  const reasonThemes=new Map((J.reasons||[]).map(r=>[r.id,shiftTheme(r.theme)]));
   const reasons=new Map((J.reasons||[]).map(r=>[r.id,r.name]));
   const reasonOf=t=>{const nm=reasons.get(t.reasonId)||t.reasonName||'Personal time-off',rs=tsName(nm);return RCFG[rs]?rs:TS_UNAPPROVED[nm]||'Personal time-off';};
   const leaveDays=[],rest={},dayMin=(d,m)=>Date.UTC(+d.slice(0,4),+d.slice(5,7)-1,+d.slice(8,10))/6e4+m;
@@ -2214,38 +2223,39 @@ function readTeamLeave(accId, J, stOf, R) {
     const origin={acc:accId,shiftsZone:t.sourceTimeZone},[first,m]=toZoneLocal(origin,t.start),[last]=toZoneLocal(origin,new Date(Date.parse(t.end)-1).toISOString()),[endDay,endMin]=toZoneLocal(origin,t.end),rs=reasonOf(t),from=dayMin(first,m),to=dayMin(endDay,endMin);
     /* timed leave that starts after midnight inside last night's overnight shift belongs to that shift (leave from 00:00 is a calendar-day request) */
     const pd=addD(first,-1),psh=SHIFTS[(codes[t.userId]||{})[pd]];
-    if(!RCFG[rs].rest&&m>0&&psh&&psh.e>1440&&from<dayMin(pd,psh.e))leaveDays.push({id:t.userId,d:pd,rs,from,to});
+    if(!RCFG[rs].rest&&m>0&&psh&&psh.e>1440&&from<dayMin(pd,psh.e))leaveDays.push({id:t.userId,d:pd,rs,from,to,theme:shiftTheme(t.theme)||reasonThemes.get(t.reasonId)});
     range(first,last).forEach(d=>{
       /* a rest day on a night shift (22:00→06:00) ends before the next day's own shift: that day keeps working (2026-11-03) */
       if(RCFG[rs].rest&&d!==first){const nx=SHIFTS[(codes[t.userId]||{})[d]];if(nx?to<=dayMin(d,nx.s):Math.min(to,dayMin(d,1440))-dayMin(d,0)<720)return;}
       days.push(d);
-      if(RCFG[rs].rest){(rest[t.userId]=rest[t.userId]||{})[d]=rs;leaveDays.push({id:t.userId,d,rs,s:d===first?m:0,e:d===endDay?endMin:1440});return;}
+      if(RCFG[rs].rest){(rest[t.userId]=rest[t.userId]||{})[d]=rs;leaveDays.push({id:t.userId,d,rs,theme:shiftTheme(t.theme)||reasonThemes.get(t.reasonId),s:d===first?m:0,e:d===endDay?endMin:1440});return;}
       if(!(codes[t.userId]||{})[d]){const u=usual[t.userId],wd=dow(d);
         const explicitTimed=first===endDay && endMin>m && endMin-m<=960;
         // Preserve explicit timed Shifts leave even when inferred workdays omit this date.
         if(!explicitTimed && (u?u.dows?!u.dows[wd]:wd>4:wd>4))return;
         if(!(from<dayMin(d,u?u.e:960)&&to>dayMin(d,u?u.s:480)))return;   // leave outside the usual hours (00:00–02:00 inside last night's shift) plots no shift
         (codes[t.userId]=codes[t.userId]||{})[d]=ensureTemplate(explicitTimed?m:u?u.s:480,explicitTimed?endMin:u?u.e:960,'Shifts leave');}
-      leaveDays.push({id:t.userId,d,rs,from,to});
+      leaveDays.push({id:t.userId,d,rs,from,to,theme:shiftTheme(t.theme)||reasonThemes.get(t.reasonId)});
     });
   });
-  const applyTag=(id,d,rs,start,end)=>{if(!stOf[id])return;const o=tags[kOf(id,d)]=tags[kOf(id,d)]||{};
+  const applyTag=(id,d,rs,start,end,theme)=>{if(!stOf[id])return;const o=tags[kOf(id,d)]=tags[kOf(id,d)]||{};
+    if(shiftTheme(theme))o.theme=shiftTheme(theme);
     if(RCFG[rs].rest){o.restStart=start??imported[id]?.[d]?.main.s;o.restEnd=end??imported[id]?.[d]?.main.e;o.rest=rs;delete o.absence;}
     else o.absence={reason:rs,remark:'From Shifts',source:'Shifts',by:'Shifts',at:''};
   };
   /* Leave counts only for the part of the shift it covers: none = ignored, most of it = whole day, otherwise part-day minutes. */
-  const applyLeave=t=>{if(t.from==null)return applyTag(t.id,t.d,t.rs,t.s,t.e);
+  const applyLeave=t=>{if(t.from==null)return applyTag(t.id,t.d,t.rs,t.s,t.e,t.theme);
     const sh=SHIFTS[(codes[t.id]||{})[t.d]];if(!sh)return;
-    if(t.from<=dayMin(t.d,0)&&t.to>=dayMin(t.d,1440))return applyTag(t.id,t.d,t.rs);   // the whole calendar day off = that day's shift off, also for a night shift ending tomorrow
+    if(t.from<=dayMin(t.d,0)&&t.to>=dayMin(t.d,1440))return applyTag(t.id,t.d,t.rs,undefined,undefined,t.theme);   // the whole calendar day off = that day's shift off, also for a night shift ending tomorrow
     const s0=dayMin(t.d,sh.s),e0=dayMin(t.d,sh.e),len=e0-s0,cov=Math.max(0,Math.min(e0,t.to)-Math.max(s0,t.from));
     if(cov<=0)return;const o=tags[kOf(t.id,t.d)]=tags[kOf(t.id,t.d)]||{},prev=o.absence&&o.absence.source==='Shifts'&&o.absence.reason===t.rs?o.absence.mins:null;
     if(prev===undefined)return;                                          // already a whole day
     const prevWin=prev?o.absence.win||[]:[],w0=Math.max(s0,t.from)-s0+sh.s,w1=Math.min(e0,t.to)-s0+sh.s;   // the leave window in shift minutes
-    const mins=Math.min(len,(prev||0)+cov);applyTag(t.id,t.d,t.rs);if(mins<len-15&&!RCFG[t.rs].partial){o.absence.mins=mins;o.absence.win=[...prevWin,[w0,w1]];}};
+    const mins=Math.min(len,(prev||0)+cov);applyTag(t.id,t.d,t.rs,undefined,undefined,t.theme);if(mins<len-15&&!RCFG[t.rs].partial){o.absence.mins=mins;o.absence.win=[...prevWin,[w0,w1]];}};
   Object.entries(tagged).forEach(([id,byD])=>Object.entries(byD).forEach(([d,t])=>{
     if(typeof t==='string')return applyTag(id,d,t);
-    if(RCFG[t.reason].rest)return applyTag(id,d,t.reason,t.s,t.e);
-    applyLeave({id,d,rs:t.reason,from:dayMin(d,t.s),to:dayMin(d,t.e)});
+    if(RCFG[t.reason].rest)return applyTag(id,d,t.reason,t.s,t.e,t.theme);
+    applyLeave({id,d,rs:t.reason,theme:t.theme,from:dayMin(d,t.s),to:dayMin(d,t.e)});
   }));
   leaveDays.forEach(applyLeave);
   return tags;
@@ -2277,12 +2287,13 @@ function loadLiveTeam(accId, J, opt = {}) {
   const first = (okT(J.from) ? local(J.from)[0] : days.sort()[0]) || TODAY, last = (okT(J.to) ? local(J.to)[0] : days.sort().pop()) || addD(TODAY, 21);
   Object.entries(stOf).forEach(([id, st]) => { const m=mem.get(id)||{},origin=originOf[id]||{},location=origin.sourceSite||site,lid=lobIdFor(location,st);
     const a = { id, name: m.name || 'Shifts user ' + id.slice(0, 6), acc: accId, site:location, shiftsUserId:m.originalUserId||id, shiftsTeamId:origin.ambiguous?null:origin.sourceTeamId, shiftsTeam:origin.sourceTeam, shiftsZone:origin.sourceTimeZone, ambiguousTeam:!!origin.ambiguous, lob: lid, key: accId + '|' + lid, tl: '—', email: (m.mail || '').toLowerCase(), sup: '', station: st, shiftsGroup: origin.originalName ?? st, position: m.job || '', hcStatus: 'In HC', inactive: false,
-      pat: [{ from: ANCHOR, p: 'NONE', off: 0 }], cap: { codes: { ...(codes[id] || {}) }, first, last, weekEnd: last, stop: true }, lateP: 0, absP: 0, real: true, live: true, fromShifts: true, notInShifts: false, rosterRow: null };
+      pat: [{ from: ANCHOR, p: 'NONE', off: 0 }], cap: { codes: { ...(codes[id] || {}) }, themes:Object.fromEntries(Object.entries(imported[id]||{}).map(([d,x])=>[d,x.main.parts.find(p=>p.theme)?.theme||''])), first, last, weekEnd: last, stop: true }, lateP: 0, absP: 0, real: true, live: true, fromShifts: true, notInShifts: false, rosterRow: null };
     AG.push(a); AGI[a.id] = a; range(first, last).forEach(d => ensurePlan(a, d, 'Captured from Shifts')); });
   Object.entries(imported).forEach(([id,byD])=>Object.entries(byD).forEach(([d,x])=>{const o=OV[kOf(id,d)]=OV[kOf(id,d)]||{};
-    o.breaks=x.main.parts.flatMap(p=>p.activities||[]);o.breaksFor=codes[id][d];o.breaksSrc='Shifts';o.remoteOT=x.main.ot;o.remoteExtra=x.others;
+    o.shiftTheme=x.main.parts.find(p=>p.theme)?.theme||'';o.breaks=x.main.parts.flatMap(p=>p.activities||[]);o.breaksFor=codes[id][d];o.breaksSrc='Shifts';o.remoteOT=x.main.ot;o.remoteExtra=x.others;
   }));
   Object.entries(tags).forEach(([k,t])=>{if(!t.rest&&!t.absence)return;const o=OV[k]=OV[k]||{};
+    if(t.theme)o.shiftTheme=t.theme;
     if(t.rest){o.restStart=t.restStart;o.restEnd=t.restEnd;o.code='OFF';o.rest=t.rest;o.restSrc='Shifts';delete o.absence;}
     if(t.absence)o.absence=t.absence;});
   if (!LIVE.accs.includes(accId)) LIVE.accs.push(accId);
@@ -2297,6 +2308,7 @@ function loadLiveTeam(accId, J, opt = {}) {
 function syncShiftsLeave(accId, J, from, to) {
   const stOf = {}; (J.groups || []).filter(g => g.active && (g.userIds || []).length).forEach(g => g.userIds.forEach(id => { if (!stOf[id]) stOf[id] = cleanSt(g.name) || 'Unassigned'; }));
   const R = readTeamShifts(accId, J, stOf), tags = readTeamLeave(accId, J, stOf, R), out = [], sig = x => x ? [x.reason, x.mins || '', JSON.stringify(x.win || '')].join('|') : '';
+  let themeChanged=false;Object.entries(tags).forEach(([k,t])=>{const d=k.split('|')[1],o=OV[k]||{};if(d>=from&&d<=to&&t.theme&&(o.fromShifts||!o.at||(PUBOK[k]||0)>o.at)&&o.shiftTheme!==t.theme){(OV[k]=OV[k]||{}).shiftTheme=t.theme;themeChanged=true;}});if(themeChanged)emit();
   AG.filter(a => a.acc === accId && a.live && !a.inactive && stOf[a.id]).forEach(a => range(from, to).forEach(d => {
     const k = kOf(a.id, d), o = OV[k] || {}, t = tags[k], want = t && !t.rest ? t.absence : null, cur = o.absence || null;
     if (!want || (o.rest && o.restSrc !== 'Shifts') || (cur && cur.source !== 'Shifts') || (o.at > 0 && !o.fromShifts)) return;
@@ -2396,7 +2408,7 @@ function feedMerge(base, F) {
 function publishPayload(a, dates, teamId) {
   const blocked=[].concat(dates).filter(d=>sched(a,d).rest);if(blocked.length)throw Error('Rest days are protected: '+blocked.join(', ')+'. LSG Off and Mandatory Off are not working shifts and must not be replaced through shift publishing.');
   const ds = [].concat(dates).sort(), utc = (day, min) => new Date(toUtcMs(a, day, min)).toISOString().replace(/\.\d+Z$/, 'Z');   // account (Shifts team) time zone, not the person's site
-  const shifts=ds.map(d=>{const s=sched(a,d);if(!s.working||(s.absence&&fullOff(s)))return null;const activities=validateActivities(breaksOf(a,d,s.code),s.code).map(b=>({displayName:b[4],code:b[5],theme:b[6],startDateTime:utc(d,b[0]),endDateTime:utc(d,b[1]),isPaid:b[3]}));return {start:utc(d,s.s),end:utc(d,s.e),notes:shiftLabel(s.code),label:'Working day',theme:'blue',activities};}).filter(Boolean);
+  const shifts=ds.map(d=>{const s=sched(a,d);if(!s.working||(s.absence&&fullOff(s)))return null;const activities=validateActivities(breaksOf(a,d,s.code),s.code).map(b=>({displayName:b[4],code:b[5],theme:b[6],startDateTime:utc(d,b[0]),endDateTime:utc(d,b[1]),isPaid:b[3]}));return {start:utc(d,s.s),end:utc(d,s.e),notes:shiftLabel(s.code),label:'Working day',theme:shiftTheme(s.theme)||'blue',activities};}).filter(Boolean);
   /* replace = this person's shifts that START on these days (winFrom → winTo). Shifts only lists shifts that sit fully inside the list window,
      so the list runs one day further (listTo) to catch overnight shifts; the flow (v2) then keeps only those starting inside the days. */
   return { action: 'publishshifts', teamId, email: a.email, group: a.shiftsGroup ?? a.station ?? '', winFrom: utc(ds[0], 0), winTo: utc(ds[ds.length - 1], 1440), listTo: utc(addD(ds[ds.length - 1], 1), 1440), replace: true, publisherVersion:3, shifts };
@@ -2420,17 +2432,17 @@ function shiftsCheck(accId, J, opt = {}) {
   const got = {}, unknown = new Set(), lbl = (s, e) => `${hm(s)}–${hm(e)}`;
   (J.shifts || []).forEach(s => { if (!okT(s.start) || !okT(s.end)) return; const a = who(s.userId); if (!a) { unknown.add(s.userId); return; }
     const origin={acc:accId,shiftsZone:s.sourceTimeZone}, [d, m] = toZoneLocal(origin,s.start), [de, me] = toZoneLocal(origin,s.end), e = me + 1440 * diffD(d, de); if (e <= m) return;
-    ((got[a.id] = got[a.id] || {})[d] = got[a.id][d] || []).push({ s: m, e, id: s.id, label: s.label || '', notes: s.notes || '', activities: Array.isArray(s.activities) ? readShiftActivities({acc:accId,shiftsZone:s.sourceTimeZone},d,s.activities) : null }); });
+    ((got[a.id] = got[a.id] || {})[d] = got[a.id][d] || []).push({ s: m, e, id: s.id, label: s.label || '', notes: s.notes || '', theme:shiftTheme(s.theme), activities: Array.isArray(s.activities) ? readShiftActivities({acc:accId,shiftsZone:s.sourceTimeZone},d,s.activities) : null }); });
   Object.values(got).forEach(byD => Object.keys(byD).forEach(d => { const list = byD[d]; if (list.length < 2) return; const { main, others } = mergeDayShifts(list), p = main.parts;   // Working day + OT = one span
     const acts = p.some(x => x.activities !== null) ? [...p.flatMap(x => x.activities || []), ...[]] : null;
-    byD[d] = [{ s: main.s, e: main.e, id: p[0].id, ids: p.map(x => x.id), notes: p.map(x => x.notes).filter(Boolean).join(' · '), activities: acts }, ...others.map(b => b.parts[0])]; }));
+    byD[d] = [{ s: main.s, e: main.e, id: p[0].id, ids: p.map(x => x.id), theme:p.find(x=>x.theme)?.theme||'', notes: p.map(x => x.notes).filter(Boolean).join(' · '), activities: acts }, ...others.map(b => b.parts[0])]; }));
   const from = opt.from || TODAY, to = opt.to || (okT(J.to) ? local(J.to)[0] : addD(TODAY, 28));
   const rows = [], st = { checked: 0, match: 0, time: 0, missing: 0, extra: 0, dup: 0, activities:0, unknown: unknown.size, people: new Set(), side: { shifts: 0, tool: 0, review: 0 } };
   ppl.forEach(a => range(from, to).forEach(d => {
     const s = sched(a, d), tw = s.working && !(s.absence && fullOff(s)), sh = (got[a.id] || {})[d] || [];
     if (!tw && !sh.length) return; st.checked++;
     if (!tw && s.rest && (OV[kOf(a.id, d)] || {}).restSrc === 'Shifts') { st.match++; return; }   // a rest day in Shifts = the shift plus rest time off; the tool shows it off
-    const type = sh.length > 1 ? 'dup' : tw && !sh.length ? 'missing' : !tw ? 'extra' : sh[0].s === s.s && sh[0].e === s.e ? (sh[0].activities !== null && JSON.stringify(activityRows(breaksOf(a,d,s.code))) !== JSON.stringify(activityRows(sh[0].activities)) ? 'activities' : 'match') : 'time';
+    const type = sh.length > 1 ? 'dup' : tw && !sh.length ? 'missing' : !tw ? 'extra' : sh[0].s === s.s && sh[0].e === s.e ? ((sh[0].theme&&sh[0].theme!==s.theme) || sh[0].activities !== null && JSON.stringify(activityRows(breaksOf(a,d,s.code))) !== JSON.stringify(activityRows(sh[0].activities)) ? 'activities' : 'match') : 'time';
     st[type]++; if (type === 'match') return; st.people.add(a.id);
     const k = kOf(a.id, d), o = OV[k] || {}, edited = 'code' in o || !!o.absence || ('breaks' in o && o.breaksSrc !== 'Shifts') || !!o.shiftNote,   // activities copied from Shifts by the read are not a tool edit (2026-11-03: a Teams change between loads read as 'tool is newer')
       pub = PUBOK[k] || 0;
@@ -2447,6 +2459,7 @@ function adoptShifts(r) {          // make the tool match Shifts for one row (no
   const ch = { code: sh ? ensureTemplate(sh.s, sh.e, 'Shifts') : 'OFF', reason: 'Changed directly in Shifts', fromShifts: true };
   if (sh && sh.activities !== null) ch.breaks = sh.activities;
   if (!sh) ch.breaks = [];
+  if(sh?.theme)ch.theme=sh.theme;
   if (sh) { ch.shiftNote = sh.notes || ''; if (s.absence) ch.absence = null; }
   return editCell(r.a.id, r.d, ch);
 }
@@ -2491,7 +2504,7 @@ function applySavedDays(rows) {
   (rows || []).forEach(r => { const a = AGI[r.person_id]; if (!a) return; const o = OV[kOf(a.id, r.d)] = OV[kOf(a.id, r.d)] || {};
     if(r.updated_by==='Shifts'&&a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,r.d)&&(!r.absence_reason||r.absence_source==='Shifts'||RCFG[r.absence_reason]?.rest)){n++;return;}
     /* a row copied from Shifts is an older copy: its leave must not undo the time off this read just took from Shifts (vacation entered after the copy was saved) */
-    if(r.updated_by!=='Shifts')o.known=true;
+    if(r.updated_by!=='Shifts')o.known=true;if(shiftTheme(r.shift_theme))o.shiftTheme=shiftTheme(r.shift_theme);
     const tag = r.updated_by === 'Shifts' && (!r.absence_reason || r.absence_source === 'Shifts') ? { rest:o.restSrc === 'Shifts' ? o.rest : '', restStart:o.restStart, restEnd:o.restEnd, absence:o.absence && o.absence.source === 'Shifts' ? o.absence : null } : null;
     if (r.off) {o.code = 'OFF';o.restStart=r.start_min??undefined;o.restEnd=r.end_min??undefined;} else if (r.start_min != null && r.end_min != null) o.code = ensureTemplate(r.start_min, r.end_min, 'Workforce Tool');
     if (o.code === baseCode(a, r.d)) delete o.code;
@@ -2528,7 +2541,7 @@ function applySavedDecisions(rows) {
 function dayRow(a, d) {             // what the tool saves for one edited day
   const s = sched(a, d), o = OV[kOf(a.id, d)] || {};
   return { person_id: a.id, d, account_id: a.acc, start_min: s.working ? s.s : o.restStart??null, end_min: s.working ? s.e : o.restEnd??null, off: !s.working,
-    shift_note: o.shiftNote || null, remark: o.remark || null, absence_reason: s.rest || (s.absence ? s.absence.reason : null), absence_remark: s.absence ? s.absence.remark : null,
+    shift_theme:s.theme||null,shift_note: o.shiftNote || null, remark: o.remark || null, absence_reason: s.rest || (s.absence ? s.absence.reason : null), absence_remark: s.absence ? s.absence.remark : null,
     absence_source: s.absence ? s.absence.source : null, absence_windows:s.absence?.win||null, absence_paid:typeof s.absence?.paid==='boolean'?s.absence.paid:null, breaks: (o.breaks || (o.acts||[]).length) ? breaksOf(a,d,s.code) : null, updated_by: o.fromShifts ? 'Shifts' : ME.name };
 }
 
@@ -2825,7 +2838,7 @@ function adhStats(f) {
 
 /* ---------- shared widgets (designs style the classes) ---------- */
 const ui = {};
-ui.shift = (code, extra = '') => `<span class="sc sc-${SHIFTS[code] && SHIFTS[code].custom ? 'X' : code}" title="${esc(code === 'OFF' ? 'Off' : SHIFTS[code].name + ' ' + shiftLabel(code))}">${shiftShort(code)}</span>${extra}`;
+ui.shift = (code, extra = '',theme='') => `<span class="sc sc-${SHIFTS[code] && SHIFTS[code].custom ? 'X' : code}" style="${themeStyle(theme)}" title="${esc(code === 'OFF' ? 'Off' : SHIFTS[code].name + ' ' + shiftLabel(code))}">${shiftShort(code)}</span>${extra}`;
 ui.timeline = (s, ses, opt = {}) => {
   const lo = Math.max(0, s.s - 90), hi = s.e + 90, W = hi - lo, P = m => ((Math.max(lo, Math.min(hi, m)) - lo) / W * 100).toFixed(2);
   const seg = (a, b, cls, t) => `<i class="${cls}" style="left:${P(a)}%;width:${(P(b) - P(a))}%" title="${esc(t)}"></i>`;
@@ -2856,7 +2869,7 @@ global.WF = {
   scheduleKnown,validateAbsenceWindow,absenceMinutes,paidMin,supervisorIds, teamLeadIds, leaderIds, sched, baseCode, patOn, shiftLabel, shiftShort, ensureTemplate, patternFromAgent, allocation, setAlloc, login, createUser, setUser, resetPw,
   LOCNAME, LOCF, locOf, setLoc: v => { LOCF.v = v; emit(); }, loginStamp, loginImportMatcher, loginOrder, breakPlan, postBreaks, publishDraft, defaultBreaks, breaksOf, paidMin, ARCHIVE, removeAccount, restoreAccount, inactiveFlags, setInactive, clearInactiveShifts, ROSTERS, importRoster, enrichFromRoster, loginKnown, importLogins, importTimesheet, isProjected, rollPreview, runRoll, setPub, tShort, swapVerdict, processSwap, acceptSwap,
   swapMap, swapCheck, decideSwap, setSwapRule, swapDates, swapHolds,
-  rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, lastSchedule, whatIf, addAccount,
+  SHIFT_THEMES,shiftTheme,themeStyle,rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, lastSchedule, whatIf, addAccount,
   diffAgainst, teamsDiff, applyDiff, outList, dailyOut, dailyOutText, dailyOutEmail, dailyEmailMetrics, requestDecisionLabel, requestSyncNote, normalizeTeamMap, sendNotify, logins, adh, lateComparison, live, cov, reqCoverage, worst, verdict, absStats, plannedPtoStats, adhStats,
   approve, deny, dailyFiltered, editCell, assignPattern, publishAll, retry, setCfg, savePattern, audit, absPatterns, buildFacts, setArrival, applySavedArrivals, arrivalOf, onArrival: f => ARR_HOOKS.push(f), isLate, lateRuleText, applyRules, saveTemplate, applySavedTemplates, onTemplate: f => TEMPLATE_HOOKS.push(f),
   onChange: f => listeners.push(f), onAudit: f => AUD_HOOKS.push(f),
@@ -3404,7 +3417,7 @@ function pSchedule() {
   const ags = W.AG.filter(a => a.key === S.lob && !a.inactive);
   const rows = ags.map(a => `<tr><td><label style="display:flex;align-items:center"><span><span class="nm">${esc(a.name)}</span><div class="meta">${esc(W.PATTERNS[W.patOn(a, S.from).p].name)}</div></span></label></td>
     <td class="offc">${[0, 7].map(o => { const off = range(addD(S.from, o), addD(S.from, o + 6)).filter(d => !W.sched(a, d).working); return `<div>${o ? 'Wk 2' : 'Wk 1'}: <b>${off.length}</b> ${off.map(d => W.DOW[dow(d)]).join(' ') || '—'}</div>`; }).join('')}</td>
-    ${ds.map(d => { const s = W.sched(a, d); return `<td class="cell ${d === TODAY ? 'today' : ''} ${W.isProjected(d, a) ? 'proj' : ''}" data-a="scheduleDetail" data-id="${a.id}" data-d="${d}" tabindex="0" title="${esc(cellTitle(s))}">${s.absence ? abTag(s.absence.reason) : W.ui.shift(s.code) + otTag(a, d)}${(s.remark || s.shiftNote || s.acts.length || (s.absence && s.absence.remark)) ? '<span class="dot"></span>' : ''}${W.PLAN[W.kOf(a.id,d)] && W.PLAN[W.kOf(a.id,d)].code !== s.code ? '<span class="pill warn">Changed</span>' : ''}${(W.CHG[W.kOf(a.id,d)]||[]).some(x=>x.kind==='Activities changed') ? '<span class="pill info">Activities</span>' : ''}${s.swap ? '<span class="chg" title="' + esc(s.swap) + '">⇄</span>' : s.changed ? '<span class="chg">✎</span>' : ''}</td>`; }).join('')}</tr>`).join('');
+    ${ds.map(d => { const s = W.sched(a, d); return `<td class="cell ${d === TODAY ? 'today' : ''} ${W.isProjected(d, a) ? 'proj' : ''}" data-a="scheduleDetail" data-id="${a.id}" data-d="${d}" tabindex="0" title="${esc(cellTitle(s))}">${s.absence ? abTag(s.absence.reason) : (s.rest?'<span class="sc" style="'+W.themeStyle(s.theme)+'">'+esc(s.rest)+'</span>':W.ui.shift(s.code,'',s.theme)) + otTag(a, d)}${(s.remark || s.shiftNote || s.acts.length || (s.absence && s.absence.remark)) ? '<span class="dot"></span>' : ''}${W.PLAN[W.kOf(a.id,d)] && W.PLAN[W.kOf(a.id,d)].code !== s.code ? '<span class="pill warn">Changed</span>' : ''}${(W.CHG[W.kOf(a.id,d)]||[]).some(x=>x.kind==='Activities changed') ? '<span class="pill info">Activities</span>' : ''}${s.swap ? '<span class="chg" title="' + esc(s.swap) + '">⇄</span>' : s.changed ? '<span class="chg">✎</span>' : ''}</td>`; }).join('')}</tr>`).join('');
   const covs = ds.map(d => W.cov(S.lob, d)), P = W.PUB, nextRoll = addD(P.until, 1);
   const capA = W.AG.find(x => x.key === S.lob && x.cap), CAPB = capA ? `<span class="pill ok"><i></i>Captured from Shifts time sheet</span><span>Real shifts and clock-ins through <b>${fmtD(capA.cap.last)}</b>. After that, each person’s saved original shifts for ${fmtS(addD(capA.cap.weekEnd, -6))}–${fmtS(capA.cap.weekEnd)} <b>repeat automatically</b> (dashed cells). Later absences and edits stay separate from that saved reference.</span><span class="sp"></span><button class="btn sm" data-a="lgOpen">Import newer time sheet</button>` : '';
   const srcbar = capA ? `<div class="srcbar">${CAPB}</div>` : `<div class="srcbar"><span class="pill ok"><i></i>Schedules read from Teams Shifts</span><span>Last read from Teams <b>${esc(P.captured.slice(11))}</b> · Teams schedule available through <b>${fmtD(P.until)}</b></span>
@@ -4465,7 +4478,7 @@ function pPlanVs() {
     ${rows.length > 100 ? `<div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:10px"><span class="meta">${P.page * 100 + 1}–${Math.min(rows.length, P.page * 100 + 100)} of ${rows.length}</span><button class="btn sm" data-a="pvPage" data-v="-1" ${P.page ? '' : 'disabled'}>←</button><button class="btn sm" data-a="pvPage" data-v="1" ${(P.page + 1) * 100 < rows.length ? '' : 'disabled'}>→</button></div>` : ''}
     <p class="foot-note">Reasons: absences use the 18 Team Shift exemptions. Shift changes in the tool require a change reason (${W.CHANGE_REASONS.map(esc).join(', ')}). A change made directly in Shifts arrives with the next sync and is marked “No reason captured”.</p></section>`;
 }
-const CHK_TYPES = { time:['Different time', 'warn'], missing:['Not in Shifts', 'bad'], extra:['Only in Shifts', 'info'], dup:['Duplicate in Shifts', 'warn'], activities:['Activities changed','warn'] };
+const CHK_TYPES = { time:['Different time', 'warn'], missing:['Not in Shifts', 'bad'], extra:['Only in Shifts', 'info'], dup:['Duplicate in Shifts', 'warn'], activities:['Activities or colour changed','warn'] };
 const CHK_SIDE = { tool:['Send the tool\'s version', 'The tool\'s edit isn\'t confirmed in Shifts yet'], shifts:['Take Shifts\' version', 'Changed in Shifts after the tool\'s version reached it'], review:['Review', 'An absence is involved, so a person decides'] };
 function chkRows() { const P = S.chk, c = W.SCHK[P.acc]; if (!c) return []; const q = String(P.q || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   return c.rows.filter(r => P.type === 'open' || (P.type in CHK_TYPES ? r.type === P.type : r.side === P.type)).filter(r => !q || r.a.name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').includes(q) || r.station.toLowerCase().includes(q)); }
@@ -5101,25 +5114,31 @@ async function dbDryRunJob(j, a) {            // preview only: what Shifts holds
 /* Logged absence → time off in Shifts through the "Crane PTO to Shifts" flow (action create, the same request the PTO portal sends).
    Time off only: the shift stays (JM, 2026-10-30). The person's days are read from Shifts first, so time off already there (entered in Teams,
    or a retry after the flow finished late) is not created twice. The time off covers the whole day and the shift's overnight end. */
-const timeOffReason = (acc, rs) => ((DB.requestReasons || {})[acc] || []).map(r => r.name).find(n => n.trim().toLowerCase() === String(rs).trim().toLowerCase()) || '';
+const restCanonical=n=>{const v=String(n||'').trim().toLowerCase().replace(/\s+/g,' ');return /^(lsg (rest days?|off(?: day)?))$/.test(v)?'LSG Rest Day':/^(mandatory (rest days?|off)|madatory rest day)$/.test(v)?'Mandatory Rest Day':'';};
+const timeOffReason = (acc,rs,a) => ((DB.requestReasons||{})[acc]||[]).filter(r=>!r.sourceTeamId||!a?.shiftsTeamId||r.sourceTeamId===a.shiftsTeamId).map(r=>r.name).find(n=>restCanonical(rs)?restCanonical(n)===restCanonical(rs):n.trim().toLowerCase()===String(rs).trim().toLowerCase())||'';
 async function dbTimeOffJob(j, a) {
   if((W.ACC[a.acc].sources||[]).length>1&&(!a.shiftsTeamId||a.ambiguousTeam)){j.status='Not sent';j.msg='This person belongs to more than one source team or has no confirmed source. Confirm the Shifts team before sending.';render();return;}
   const t = W.teamFor(a), teamId = (t && t.teamId) || W.ACC[a.acc].teamId, iso = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
   const done = (status, msg) => { j.status = status; j.msg = msg; W.audit('Shifts sync', status === 'Confirmed' ? 'Time off sent to Shifts' : 'Time off not sent', `${j.id} · ${a.name}`, j.dates.join(', '), status, msg); render(); };
   if (!a.email) return done('Failed', 'No work email for this person, so Shifts can\'t find them.');
-  const days = j.dates.map(d => ({ d, s:W.sched(a, d) })).filter(x => x.s.absence);
+  const days = j.dates.map(d => {const s=W.sched(a,d);return {d,s:j.restOnly&&s.rest===j.restReason?{...s,absence:{reason:s.rest,remark:''}}:s};}).filter(x=>j.restOnly?x.s.rest===j.restReason:!!x.s.absence);
   if (!days.length) return done('Saved', 'The absence was removed before sending. Nothing to send.');
-  const part = days.find(x => !W.fullOff(x.s)); if (part) return done('Not sent', `Part-day absences (${part.s.absence.reason}) aren't sent to Shifts yet. The absence is saved in the tool.`);
-  const rs = days[0].s.absence.reason, reason = timeOffReason(a.acc, rs);
+  const part = days.find(x => !x.s.rest&&!W.fullOff(x.s)); if (part) return done('Not sent', `Part-day absences (${part.s.absence.reason}) aren't sent to Shifts yet. The absence is saved in the tool.`);
+  const rs = days[0].s.absence.reason, reason = timeOffReason(a.acc, rs,a);
   if (!((DB.requestReasons || {})[a.acc] || []).length) return done('Failed', 'The Teams time-off reasons haven\'t loaded yet. Retry once the schedules finish loading.');
   if (!reason) return done('Failed', `${W.ACC[a.acc].name}'s Shifts team has no time-off reason named "${rs}". Add it in Teams → Shifts → Settings, then retry.`);
-  const items = days.map(({ d, s }) => ({ date:d, startUtc:iso(W.toUtcMs(a, d, s.working ? Math.min(0, s.s) : 0)), endUtc:iso(W.toUtcMs(a, d, s.working ? Math.max(1440, s.e) : 1440)), timeZone:W.zoneOf(a) }));
+  const items = days.map(({d,s})=>{const timedRest=s.rest&&Number.isFinite(s.restStart)&&Number.isFinite(s.restEnd)&&s.restEnd>s.restStart;return {date:d,startUtc:iso(W.toUtcMs(a,d,timedRest?s.restStart:s.working?Math.min(0,s.s):0)),endUtc:iso(W.toUtcMs(a,d,timedRest?s.restEnd:s.working?Math.max(1440,s.e):1440)),timeZone:W.zoneOf(a)};});
   j.status = 'Sending'; j.msg = 'Checking Shifts for time off already there…'; render();
   const span = [Date.parse(items[0].startUtc) - 3 * 864e5, Date.parse(items[items.length - 1].endUtc) + 3 * 864e5];   // the reader lists time off fully inside its window: ±3 days catches leave entered for several days
   const r = await readerCall({ action:'readteam', teamId, winFrom:iso(span[0]), winTo:iso(span[1]), names:false });
   const uid = ((r.members || []).find(m => String(m.mail || '').toLowerCase() === a.email.toLowerCase()) || {}).id;
   if (!uid) return done('Failed', `${a.email} isn't a member of the ${W.ACC[a.acc].name} Shifts team, so the time off can't be added.`);
-  const there = it => (r.timeOff || []).some(x => x.userId === uid && Date.parse(x.start) < Date.parse(it.endUtc) && Date.parse(x.end) > Date.parse(it.startUtc));
+  const reasonName=(read,x)=>(read.reasons||[]).find(q=>q.id===x.reasonId)?.name||x.reasonName||'',sameReason=n=>j.restOnly?restCanonical(n)===restCanonical(rs):String(n).trim().toLowerCase()===reason.toLowerCase();
+  const covers=(x,it)=>Date.parse(x.start)<=Date.parse(it.startUtc)&&Date.parse(x.end)>=Date.parse(it.endUtc),overlaps=(x,it)=>Date.parse(x.start)<Date.parse(it.endUtc)&&Date.parse(x.end)>Date.parse(it.startUtc);
+  const matched=(read,it)=>(read.timeOff||[]).some(x=>x.userId===uid&&covers(x,it)&&sameReason(reasonName(read,x)))||(j.restOnly&&(read.shifts||[]).some(x=>x.userId===uid&&covers(x,it)&&sameReason(x.label)));
+  const there=it=>matched(r,it);
+  const conflict=items.find(it=>!there(it)&&(r.timeOff||[]).some(x=>x.userId===uid&&overlaps(x,it)));
+  if(conflict)return done('Not sent','Existing time off overlaps '+conflict.date+' with a different reason or duration. Review it in Teams; nothing was overwritten.');
   const send = items.filter(it => !there(it)), had = items.length - send.length;
   if (!send.length) { W.markPublished(a.id, j.dates); return done('Confirmed', `Time off is already in Shifts for ${j.dates.join(', ')}. Nothing new was sent.`); }
   j.msg = `Sending ${reason} to Shifts…`; render();
@@ -5127,11 +5146,12 @@ async function dbTimeOffJob(j, a) {
   let res, out = {};
   try {
     res = await fetch(CONN.flowUrl, { method:'POST', headers:{ 'Content-Type':'application/json' }, signal:ctl.signal, body:JSON.stringify({ action:'create', source:'Workforce Tool', requestId:j.id, name:a.name, email:a.email, teamId,
-      timeOffReason:reason, portalReason:rs, theme:'pink', notes:`${j.id} · ${rs}${days[0].s.absence.remark ? ' · ' + days[0].s.absence.remark : ''}`.slice(0, 500), approvedBy:W.ME.name, approvedAt:new Date().toISOString(), items:send, timeOffIds:[] }) });
+      timeOffReason:reason, portalReason:rs, theme:W.shiftTheme(days[0].s.theme)||(j.restOnly?'blue':'pink'), notes:`${j.id} · ${rs}${days[0].s.absence.remark ? ' · ' + days[0].s.absence.remark : ''}`.slice(0, 500), approvedBy:W.ME.name, approvedAt:new Date().toISOString(), items:send, timeOffIds:[] }) });
     out = await res.json().catch(() => ({}));
   } catch (e) { return done('Failed', e.name === 'AbortError' ? 'The Shifts flow didn\'t answer in 2.5 minutes; it may still finish. Retry checks Shifts first, so it won\'t add the time off twice.' : 'Could not reach the Shifts flow: ' + e.message); }
   finally { clearTimeout(timer); }
   if (!res.ok) return done('Failed', `The Shifts flow returned ${res.status}${out.message ? ': ' + out.message : ''}. Retry checks Shifts first.`);
+  if(j.restOnly){try{const verified=await readerCall({action:'readteam',teamId,winFrom:iso(span[0]),winTo:iso(span[1]),names:false});if(!items.every(it=>matched(verified,it)))return done('Failed','The flow accepted the rest days, but a matching Teams reason and duration could not yet be verified. Retry checks existing entries before sending.');}catch(e){return done('Failed','The flow accepted the rest days, but verification failed. Retry checks Teams before sending again.');}}
   j.timeOffIds = Array.isArray(out.timeOffIds) ? out.timeOffIds : [];
   W.markPublished(a.id, j.dates);
   done('Confirmed', `Time off in Shifts: ${reason}, ${send.map(x => x.date).join(', ')} (${j.timeOffIds.length || send.length} entr${(j.timeOffIds.length || send.length) === 1 ? 'y' : 'ies'})${had ? `; ${had} day${had === 1 ? ' was' : 's were'} already there` : ''}. The shift stays.`);
@@ -5840,7 +5860,7 @@ function planningCoverage(){if(new Set(bAgents().map(a=>W.zoneOf(a))).size>1)ret
 const B = { view:'week', gday:addD(TODAY, 1), tz:0, tags:{}, spans:{}, brk:{}, from:addD(weekStart(TODAY), 7), len:7, lobs:[], tool:null, draft:{}, swp:{}, sw:null, undo:[], redo:[], sel:new Set(), clip:null, q:'', day:null, paint:null, newT:false };
 function gScroll() { const w = $('gwrap'); if (!w) return; const ags = bAgents(), st = ags.map(a => bCode(a, B.gday)).filter(c => c !== 'OFF').map(c => W.SHIFTS[c].s); if (st.length) w.scrollLeft = Math.max(0, gX(Math.min(...st)) - 60); }
 const shiftHue = c => { const m = W.SHIFTS[c].s % 1440; return m < 420 ? 185 : m < 570 ? 215 : m < 720 ? 245 : m < 1020 ? 275 : 230; };
-const chipStyle = c => c === 'OFF' ? 'background:transparent;color:var(--ink3);box-shadow:inset 0 0 0 1px var(--line2)' : `background:hsl(${shiftHue(c)} 58% ${W.SHIFTS[c].s % 1440 >= 1260 || W.SHIFTS[c].s % 1440 < 300 ? 20 : 28}%);color:#fff`   /* ≥4.5:1 white text for every hue (yellow at 42% was 3.2:1) */;
+const chipStyle = (c,theme='') => W.themeStyle(theme) || ( c === 'OFF' ? 'background:transparent;color:var(--ink3);box-shadow:inset 0 0 0 1px var(--line2)' : `background:hsl(${shiftHue(c)} 58% ${W.SHIFTS[c].s % 1440 >= 1260 || W.SHIFTS[c].s % 1440 < 300 ? 20 : 28}%);color:#fff`)   /* ≥4.5:1 white text for every hue (yellow at 42% was 3.2:1) */;
 const bDays = () => range(B.from, addD(B.from, B.len - 1));
 const bNoSched = (a, ds = bDays()) => !ds.some(d => W.sched(a, d).working);   // saved schedule only, so people stay listed while their copied shifts are still a draft
 const bAgents = () => { const ks = new Set(B.lobs), q = B.q.toLowerCase(), ds = B.noSch ? bDays() : null, l = W.AG.filter(a => ks.has(a.key) && !a.inactive && (!q || a.name.toLowerCase().includes(q)) && (!ds || bNoSched(a, ds)));
@@ -5859,6 +5879,12 @@ const bCopySource = (a, d) => { if (!bLocked(a, d)) return bCode(a, d);
   const ws = weekStart(d), n = {}; for (let i = 0; i < 7; i++) { const x = addD(ws, i), c = bCode(a, x); if (x !== d && c !== 'OFF' && !bLocked(a, x)) n[c] = (n[c] || 0) + 1; }
   const top = Object.entries(n).sort((p, q) => q[1] - p[1])[0]; if (top) return top[0];
   for (let w = 1; w <= 6; w++) { const p = addD(d, -7 * w), c = bCode(a, p); if (!bLocked(a, p) && c !== 'OFF') return c; } return null; };   // leave is only plotted on working days
+const bTheme=(a,d)=>B.spans[bKey(a.id,d)]?.[4]??W.sched(a,d).theme??'';
+function bCopySnapshot(a,d){if(!a||!W.scheduleKnown(a,d)&&B.draft[bKey(a.id,d)]===undefined&&B.tags[bKey(a.id,d)]===undefined)return null;const s=W.sched(a,d),code=bCopySource(a,d);if(code==null)return null;const rest=W.RCFG[bReason(a,d)]?.rest?bReason(a,d):'',leave=bLocked(a,d),theme=!leave?bTheme(a,d):'';return {code,tag:rest||(code==='OFF'?'OFF':''),theme,span:rest?[B.spans[bKey(a.id,d)]?.[0]??s.restStart??0,B.spans[bKey(a.id,d)]?.[1]??s.restEnd??1440,null,undefined,theme]:[W.SHIFTS[code]?.s??0,W.SHIFTS[code]?.e??1440,null,undefined,theme],breaks:code!=='OFF'&&!leave?gBreaks(a,d).map(r=>r.slice()):undefined};}
+function bPasteSnapshot(batch,id,d,cell){const a=W.AGI[id];if(!a||a.inactive||!cell||bLocked(a,d)||bPart(a,d)||W.CFG.scheduleLocks?.[a.acc+'|'+weekStart(d)])return false;const k=bKey(id,d);bSet(batch,id,d,cell.code);const put=(t,store,value)=>{if(JSON.stringify(store[k])===JSON.stringify(value))return;batch.push([t,k,store[k]]);if(value===undefined)delete store[k];else store[k]=value;};put('t',B.tags,cell.tag);put('s',B.spans,cell.span.slice());if(cell.breaks)put('b',B.brk,cell.breaks.map(r=>r.slice()));else if(cell.code==='OFF')put('b',B.brk,[]);return true;}
+
+function bClipboard(a,ds){const cells=ds.map(d=>bCopySnapshot(a,d));return {id:a.id,name:a.name,codes:ds.map(d=>bCode(a,d)),cells,tsv:cells.map(x=>!x?'':x.tag||W.shiftLabel(x.code)).join('\t')};}
+const bClipAt=i=>B.clip.cells?B.clip.cells[i%B.clip.cells.length]:{code:B.clip.codes[i%B.clip.codes.length],tag:'',span:[]};
 const bTemplates = () => Object.keys(W.SHIFTS).filter(k => k !== 'OFF').sort((x, y) => !!W.SHIFTS[y].saved - !!W.SHIFTS[x].saved || (W.SHIFTS[x].s % 1440) - (W.SHIFTS[y].s % 1440) || W.SHIFTS[x].e - W.SHIFTS[y].e);   // saved times first
 const bHrs = c => c === 'OFF' ? 0 : (W.SHIFTS[c].e - W.SHIFTS[c].s) / 60;
 
@@ -5920,8 +5946,8 @@ function pBuilder() {
   const use = {}; ags.forEach(a => ds.forEach(d => { const c = bCode(a, d); use[c] = (use[c] || 0) + 1; }));
   if (!B.tool) B.tool = tpl.find(c => use[c]) || tpl[0];
   const chip = (c, i) => `<button class="bchip ${B.tool === c ? 'on' : ''}" data-a="bTool" data-v="${c}" style="${chipStyle(c)}" title="${c === 'OFF' ? 'Rest day' : W.shiftLabel(c) + (W.SHIFTS[c].saved ? ' · saved by ' + esc(W.SHIFTS[c].by || '') : '')} · key ${i}">${c !== 'OFF' && W.SHIFTS[c].saved ? '★ ' : ''}${c === 'OFF' ? 'Off' : W.shiftLabel(c)}<small>${use[c] || ''}</small><kbd>${i}</kbd></button>`;
-  const cell = (a, d) => { const s = W.sched(a, d), c = bCode(a, d), dr = B.draft[bKey(a.id, d)] !== undefined, lock = bLocked(a, d);
-    return `<td class="bc ${dr ? 'dr' : ''} ${lock ? 'lk' : ''} ${d === TODAY ? 'today' : ''}" role="button" tabindex="0" data-id="${a.id}" data-d="${d}" title="${esc(a.name)} · ${fmtD(d)} · ${c === 'OFF' ? 'Off' + (bReason(a,d) ? '' : ' · no reason recorded') : W.shiftLabel(c)}${lock ? ' · ' + esc(bReason(a,d)) + ' (locked)' : ''}">${!W.scheduleKnown(a,d)&&B.draft[bKey(a.id,d)]===undefined?'<span class="pill warn">No schedule</span>':lock ? abTag(bReason(a,d)) : `<span class="bs" style="${chipStyle(c)}">${c === 'OFF' ? esc(bReason(a,d)||'Off') : W.shiftShort(c)}</span>${c === 'OFF' ? '' : otTag(a, d)}${bPart(a,d)?`<small class="meta" style="display:block">${esc(bReason(a,d))} ${hm(bPart(a,d)[0])}–${hm(bPart(a,d)[1])}${bPart(a,d)[0]>=1440?' +1d':''}</small>`:''}`}</td>`; };
+  const cell = (a, d) => { const s = W.sched(a, d), c = bCode(a, d), dr = B.draft[bKey(a.id, d)] !== undefined||B.tags[bKey(a.id,d)]!==undefined||B.spans[bKey(a.id,d)]!==undefined, lock = bLocked(a, d);
+    return `<td class="bc ${dr ? 'dr' : ''} ${lock ? 'lk' : ''} ${d === TODAY ? 'today' : ''}" role="button" tabindex="0" data-id="${a.id}" data-d="${d}" title="${esc(a.name)} · ${fmtD(d)} · ${c === 'OFF' ? 'Off' + (bReason(a,d) ? '' : ' · no reason recorded') : W.shiftLabel(c)}${lock ? ' · ' + esc(bReason(a,d)) + ' (locked)' : ''}">${!W.scheduleKnown(a,d)&&B.draft[bKey(a.id,d)]===undefined&&B.tags[bKey(a.id,d)]===undefined?'<span class="pill warn">No schedule</span>':lock ? abTag(bReason(a,d)) : `<span class="bs" style="${chipStyle(c,bTheme(a,d))}">${c === 'OFF' ? esc(bReason(a,d)||'Off') : W.shiftShort(c)}</span>${c === 'OFF' ? '' : otTag(a, d)}${bPart(a,d)?`<small class="meta" style="display:block">${esc(bReason(a,d))} ${hm(bPart(a,d)[0])}–${hm(bPart(a,d)[1])}${bPart(a,d)[0]>=1440?' +1d':''}</small>`:''}`}</td>`; };
   const changesAll = new Set([...Object.keys(B.draft), ...Object.keys(B.brk), ...Object.keys(B.tags)]).size;
   let head = `<div class="head"><div class="grow"><div class="kicker">${B.view === 'day' ? 'Day timeline' : 'Week grid'} · times in each person’s Shifts team zone: ${esc([...new Set(ags.map(a=>zoneCity(W.zoneOf(a))))].join(' / '))}</div><h1><b>Edit schedules</b></h1><p class="sub">${B.view === 'day' ? 'One day on a timeline: drag shifts and breaks, and watch staffing per 15 minutes.' : 'Select people, choose a shift time, then use Plot selected days. Click a cell for detailed editing; Shift-drag paints the chosen time.'} Changes stay as a draft until you publish.</p></div>
     <div class="seg">${[['day','Day'],['week','Week']].map(([k, l]) => `<button class="${B.view === k ? 'on' : ''}" data-a="bView" data-v="${k}">${l}</button>`).join('')}</div>
@@ -5964,7 +5990,7 @@ function bSet(batch, id, d, code) {      // code null = reset to captured/patter
   if ((prev ?? cur) === next) return;
   if(B.tags[k]!==undefined){batch.push(['t',k,B.tags[k]]);delete B.tags[k];} batch.push([k, prev]); if (next === cur) delete B.draft[k]; else B.draft[k] = next;
 }
-const bChanges = () => [...new Set([...Object.keys(B.draft), ...Object.keys(B.brk), ...Object.keys(B.tags)])].map(k => { const [id, d] = k.split('|'), sw = B.swp[k]; return { id, d, code:B.draft[k], breaks:B.brk[k], tag:B.tags[k], dayStart:B.spans[k]?.[0],dayEnd:B.spans[k]?.[1], fullDay:B.tags[k]!==undefined&&!B.spans[k]?.[2], absenceWindow:B.spans[k]?.[2]||null,absencePaid:B.spans[k]?.[3], swap:sw && sw.code === B.draft[k] ? sw.with : null }; });
+const bChanges = () => [...new Set([...Object.keys(B.draft), ...Object.keys(B.brk), ...Object.keys(B.tags),...Object.keys(B.spans)])].map(k => { const [id, d] = k.split('|'), sw = B.swp[k]; return { id, d, code:B.draft[k], breaks:B.brk[k],theme:B.spans[k]?.[4], tag:B.tags[k], dayStart:B.spans[k]?.[0],dayEnd:B.spans[k]?.[1], fullDay:B.tags[k]!==undefined&&!B.spans[k]?.[2], absenceWindow:B.spans[k]?.[2]||null,absencePaid:B.spans[k]?.[3], swap:sw && sw.code === B.draft[k] ? sw.with : null }; });
 function bApply(batch) { const inv = []; batch.slice().reverse().forEach(x => { const [t, k, prev] = x.length === 3 ? x : ['c', x[0], x[1]], store = t === 'b' ? B.brk : t === 't' ? B.tags : t==='s'?B.spans:B.draft; inv.push([t, k, store[k]]); if (prev === undefined) delete store[k]; else store[k] = prev; }); return inv; }
 function bCommit(batch) { if (batch.length) { B.undo.push(batch); B.redo = []; } }
 /* unpublished builder drafts survive a reload, a closed tab or an expired sign-in: kept in this browser per user and put back the next
@@ -5993,7 +6019,7 @@ function bPaintCell(td) {
   if (!B.paint || td.dataset.done) return; td.dataset.done = 1;
   bSet(B.paint, td.dataset.id, td.dataset.d, B.tool);
   const a = W.AGI[td.dataset.id], c = bCode(a, td.dataset.d); if (bLocked(a, td.dataset.d)) return;
-  td.classList.toggle('dr', B.draft[bKey(a.id, td.dataset.d)] !== undefined); td.innerHTML = `<span class="bs" style="${chipStyle(c)}">${c === 'OFF' ? (esc(bReason(a,td.dataset.d))||'Off') : W.shiftShort(c)}</span>`;
+  td.classList.toggle('dr', B.draft[bKey(a.id, td.dataset.d)] !== undefined); td.innerHTML = `<span class="bs" style="${chipStyle(c,bTheme(a,td.dataset.d))}">${c === 'OFF' ? (esc(bReason(a,td.dataset.d))||'Off') : W.shiftShort(c)}</span>`;
 }
 document.addEventListener('mousedown', e => { const td = e.target.closest('td.bc'); if (!td || S.page !== 'builder') return; e.preventDefault(); if(!e.shiftKey){gEditor(td.dataset.id,td.dataset.d);return;} B.paint = []; bPaintCell(td); });
 document.addEventListener('keydown',e=>{const td=e.target.closest('td.bc');if(S.page==='builder'&&td&&['Enter',' '].includes(e.key)){e.preventDefault();gEditor(td.dataset.id,td.dataset.d);}});
@@ -6060,7 +6086,7 @@ document.addEventListener('copy', e => {
   if (S.page !== 'builder' || B.view === 'day' || (e.target.matches && e.target.matches('input,select,textarea')) || String(getSelection()).trim()) return;
   const id = (B.hover && B.hover.id) || (B.sel.size === 1 ? [...B.sel][0] : null); if (!id) return toast('Point at a row (or tick one person), then press Ctrl+C');
   const a = W.AGI[id], ds = bDays(), codes = ds.map(d => bCode(a, d));
-  B.clip = { id, name:a.name, codes, tsv:codes.map(c => c === 'OFF' ? 'Off' : W.shiftLabel(c)).join('\t') };
+  B.clip = bClipboard(a,ds);
   e.clipboardData.setData('text/plain', B.clip.tsv); e.preventDefault();
   toast(`Copied ${a.name}'s row (${ds.length} days) · tick people or point at a row, then Ctrl+V`); render();
 });
@@ -6070,7 +6096,7 @@ document.addEventListener('paste', e => {
   if (B.clip && (!txt || txt.trim() === B.clip.tsv.trim())) {          // a row copied in the tool: the whole period
     const to = B.sel.size ? [...B.sel].filter(id => id !== B.clip.id) : B.hover && B.hover.id !== B.clip.id ? [B.hover.id] : [];
     if (!to.length) return toast('Tick the people to paste to, or point at their row, then Ctrl+V');
-    to.forEach(id => ds.forEach((d, i) => bSet(b, id, d, B.clip.codes[i % B.clip.codes.length])));
+    to.forEach(id => ds.forEach((d, i) => bPasteSnapshot(b,id,d,bClipAt(i))));
     bCommit(b); toast(`Pasted ${B.clip.name.split(' ')[0]}'s row to ${to.length} ${to.length === 1 ? 'person' : 'people'} · ${b.length} cell${b.length === 1 ? '' : 's'} changed · Ctrl+Z undoes`); return render();
   }
   if (!txt) return;
@@ -6141,13 +6167,13 @@ function ganttView(ags) {
     if (code !== 'OFF') {
       const x = W.SHIFTS[code], br = gBreaks(a, d), acts = s.acts || [];
       bar = lock ? `<div class="gbar ooo" style="left:${gX(x.s)}px;width:${gX(x.e)-gX(x.s)}px" title="${esc(bReason(a,d))}${s.absence?.remark ? ' · ' + esc(s.absence.remark) : ''}"><span>${esc(bReason(a,d))}</span></div>`
-        : `<div class="gbar ${dr ? 'dr' : ''}" data-g="bar" data-id="${a.id}" style="left:${gX(x.s)}px;width:${gX(x.e) - gX(x.s)}px" title="${W.shiftLabel(code)} · drag to move, drag the edges to resize">
+        : `<div class="gbar ${dr ? 'dr' : ''}" data-g="bar" data-id="${a.id}" style="${W.themeStyle(bTheme(a,d))}left:${gX(x.s)}px;width:${gX(x.e) - gX(x.s)}px" title="${W.shiftLabel(code)} · drag to move, drag the edges to resize">
           <i class="gh l" data-g="l"></i><i class="gh r" data-g="r"></i><span class="gt">${W.shiftLabel(code)}${otTag(a, d)}</span>
           ${bPart(a,d)?`<b class="gbk busy" style="background:#9e566d;left:${gX(bPart(a,d)[0])-gX(x.s)}px;width:${gX(bPart(a,d)[1])-gX(bPart(a,d)[0])}px" title="${esc(bReason(a,d))} ${hm(bPart(a,d)[0])}–${hm(bPart(a,d)[1])}">${esc(bReason(a,d))}</b>`:''}
           ${br.map((b, i) => `<b role="button" tabindex="0" aria-label="${esc((b[4]||b[2])+' '+hm(b[0])+' to '+hm(b[1])+'. Press Delete to remove this activity.')}" class="gbk ${b[2]==='activity'?'busy':b[2]}" data-g="brk" data-i="${i}" style="left:${gX(b[0]) - gX(x.s)}px;width:${gX(b[1]) - gX(b[0])}px" title="${esc(b[4] || (b[2] === 'lunch' ? 'Lunch' : 'Break'))} · ${b[3]?'Paid':'Unpaid'} ${W.hm(b[0])}–${W.hm(b[1])} · drag to move">${gX(b[1]) - gX(b[0]) >= 40 && b[2] !== 'break' ? `<span class="gbl">${esc(b[4] || 'Lunch')}</span>` : ''}</b>`).join('')}
           </div>`;
     }
-    if(code==='OFF'){const span=B.spans[bKey(a.id,d)]||(s.restStart!=null?[s.restStart,s.restEnd]:null),label=bReason(a,d)||(W.scheduleKnown(a,d)?'Normal Off':'No schedule');bar=span?`<div class="gbar ooo" style="left:${gX(span[0])}px;width:${gX(span[1])-gX(span[0])}px" title="${esc(label)} · ${hm(span[0])}–${hm(span[1])}"><span>${esc(label)} · ${hm(span[0])}–${hm(span[1])}</span></div>`:`<span class="meta goff">${esc(label)}</span>`;}
+    if(code==='OFF'){const span=B.spans[bKey(a.id,d)]||(s.restStart!=null?[s.restStart,s.restEnd]:null),label=bReason(a,d)||(W.scheduleKnown(a,d)?'Normal Off':'No schedule');bar=span?`<div class="gbar ooo" style="${W.themeStyle(bTheme(a,d))}left:${gX(span[0])}px;width:${gX(span[1])-gX(span[0])}px" title="${esc(label)} · ${hm(span[0])}–${hm(span[1])}"><span>${esc(label)} · ${hm(span[0])}–${hm(span[1])}</span></div>`:`<span class="meta goff">${esc(label)}</span>`;}
     if(s.remoteOT?.length)bar+=s.remoteOT.map(o=>`<div style="position:absolute;top:35px;height:6px;background:#ad73d0;left:${gX(o[0])}px;width:${gX(o[1])-gX(o[0])}px" title="OT ${hm(o[0])}–${hm(o[1])} · imported overlay"></div>`).join('');
     if(s.remoteExtra?.length)bar+=`<span class="pill warn" style="position:sticky;left:298px" title="${esc(s.remoteExtra.map(x=>hm(x.s)+'–'+hm(x.e)).join(' + '))}">${s.remoteExtra.length} separate / overlapping shift(s) · review</span>`;
     const pm = code === 'OFF' || lock ? 0 : Math.max(0,W.activityPaidMin(code,gBreaks(a,d))-(bPart(a,d)&&(B.spans[bKey(a.id,d)]?.[3]??s.absence?.paid)===false?bPart(a,d)[1]-bPart(a,d)[0]:0)), hrs = pm ? `${Math.floor(pm / 60)}:${W.pad(pm % 60)}` : '';
@@ -6249,7 +6275,7 @@ function brDrawer() {
 }
 const GED={id:null,day:null,s:0,e:0,rows:[]};
 function readActivityEditor(){const t=v=>{if(!/^\d{2}:\d{2}$/.test(v))throw Error('Set valid shift and activity start times.');const [h,m]=v.split(':').map(Number);return h*60+m;};GED.tag=$('geReason').value;GED.paid=$('gePaid').value===''?undefined:$('gePaid').value==='yes';GED.win=$('gePartial').value==='part'?[t($('geLeaveS').value)+Number($('geLeaveSD').value)*1440,t($('geLeaveE').value)+Number($('geLeaveED').value)*1440]:null;GED.s=t($('geS').value);GED.e=t($('geE').value);if(GED.e<=GED.s)GED.e+=1440;GED.rows=[...document.querySelectorAll('.activity-row')].map(el=>{const i=+el.dataset.i;let start=t($('ga'+i+'s').value);if(start<GED.s&&GED.e>1440)start+=1440;const duration=Number($('ga'+i+'duration').value);return [start,start+duration,$('ga'+i+'type').value,$('ga'+i+'paid').value==='yes',$('ga'+i+'name').value.trim(),$('ga'+i+'code').value.trim(),$('ga'+i+'theme').value];});}
-function activityEditorBody(){return `<label class="field">Day status / absence reason<select class="in" id="geReason"><option value="">Working day</option><option value="OFF" ${GED.tag==='OFF'?'selected':''}>Normal Off</option>${W.REASONS.map(r=>`<option value="${esc(r.k)}" ${GED.tag===r.k?'selected':''}>${esc(r.k==='LSG Rest Day'?'LSG Off · LSG Rest Day':r.k==='Mandatory Rest Day'?'Mandatory Off · Mandatory Rest Day':r.k)}</option>`).join('')}</select></label><p class="note">Choose Whole day or Selected hours for time off. Selected hours keeps the rest of the shift working and removes staffing only during that interval. One time-off reason per employee/day; breaks may not overlap it. Rest-day and absence tags are saved in the tool. Creating or changing the corresponding Teams time-off entry is not connected yet; record it in Teams separately. Blank Off days are not assumed to be a rest day.</p><p class="note">${GED.tag && GED.tag!=='OFF'?'Planned shift time (reason tag is saved in the tool only)':'Teams label: <b>Working day</b> · Shift notes'}: <b id="geAutoNote">${hm(GED.s)}–${hm(GED.e)}</b>. Activities use the updated publishing connection. Times are in ${esc(W.zoneOf(W.AGI[GED.id]))}.</p><div class="cols c2"><label class="field">Time-off duration<select class="in" id="gePartial"><option value="full" ${!GED.win?'selected':''}>Whole day</option><option value="part" ${GED.win?'selected':''}>Selected hours only</option></select></label><label class="field">Selected time off paid?<select class="in" id="gePaid"><option value="" ${typeof GED.paid!=='boolean'?'selected':''}>Choose paid or unpaid</option><option value="yes" ${GED.paid===true?'selected':''}>Paid</option><option value="no" ${GED.paid===false?'selected':''}>Unpaid</option></select></label><label class="field">Time off start (HH:mm)<input class="in" id="geLeaveS" type="time" value="${hm(GED.win?.[0]??GED.s)}"></label><label class="field">Time off start day<select class="in" id="geLeaveSD"><option value="0">Shift date</option><option value="1" ${GED.win?.[0]>=1440?'selected':''}>Next day</option></select></label><label class="field">Time off end (HH:mm)<input class="in" id="geLeaveE" type="time" value="${hm(GED.win?.[1]??GED.e)}"></label><label class="field">Time off end day<select class="in" id="geLeaveED"><option value="0">Shift date</option><option value="1" ${(GED.win?.[1]??GED.e)>=1440?'selected':''}>Next day</option></select></label></div><div class="cols c2"><label class="field">Shift start<input class="in" id="geS" type="time" step="60" value="${hm(GED.s)}"></label><label class="field">Shift end<input class="in" id="geE" type="time" step="60" value="${hm(GED.e)}"></label></div><div class="activity-tools"><button class="btn sm" data-a="gePreset" data-v="break">Add break</button><button class="btn sm" data-a="gePreset" data-v="lunch">Add lunch</button><button class="btn sm" data-a="gePreset" data-v="coaching">Add coaching</button><button class="btn sm" data-a="gePreset" data-v="meeting">Add meeting</button><button class="btn sm" data-a="geAdd">Other activity</button><button class="btn sm" data-a="geTen">Make breaks 10 minutes</button></div><div class="activity-edit-list">${GED.rows.map((b,i)=>`<section class="activity-row" data-i="${i}"><label class="activity-name">Name<input class="in" id="ga${i}name" value="${esc(b[4])}" aria-label="Activity ${i+1} name"></label><label>Code<input class="in" id="ga${i}code" value="${esc(b[5])}" aria-label="Activity ${i+1} code"></label><label>Colour<select class="in" id="ga${i}theme" aria-label="Activity ${i+1} colour">${['yellow','blue','green','purple','pink','gray'].map(c=>`<option ${b[6]===c?'selected':''}>${c}</option>`).join('')}</select></label><label>Start<input class="in" id="ga${i}s" type="time" step="60" value="${hm(b[0])}" aria-label="Activity ${i+1} start"></label><label>Minutes<input class="in" id="ga${i}duration" type="number" min="1" max="1440" step="1" value="${b[1]-b[0]}" aria-label="Activity ${i+1} minutes"></label><label>Paid?<select class="in" id="ga${i}paid" aria-label="Activity ${i+1} paid"><option value="yes" ${b[3]?'selected':''}>Paid</option><option value="no" ${b[3]?'':'selected'}>Unpaid</option></select></label><label>Type<select class="in" id="ga${i}type" aria-label="Activity ${i+1} type">${[['break','Break'],['lunch','Lunch'],['activity','Other activity']].map(([k,n])=>`<option value="${k}" ${b[2]===k?'selected':''}>${n}</option>`).join('')}</select></label><span class="activity-end">Ends <b id="ga${i}end">${hm(b[1])}</b></span><button class="btn sm" data-a="geRemove" data-v="${i}">Remove activity ${i+1}</button></section>`).join('')}</div><p class="foot-note">Start and duration allow exact minutes, including 10-minute breaks. Paid hours subtract only activities marked Unpaid. Activities must fit inside the shift and cannot overlap.</p>${B.sel.size>1?`<label class="field">Stagger activities across selected people (minutes)<input class="in" type="number" min="0" max="30" id="geStagger" value="10"></label><p class="meta">Applies this activity pattern relative to each person’s shift start for this day. Four stagger groups spread breaks; review staffing before publishing.</p><button class="btn" data-a="geSpread">Apply to ${B.sel.size} selected people</button>`:''}`;}
+function activityEditorBody(){return `<label class="field">Day status / absence reason<select class="in" id="geReason"><option value="">Working day</option><option value="OFF" ${GED.tag==='OFF'?'selected':''}>Normal Off</option>${W.REASONS.map(r=>`<option value="${esc(r.k)}" ${GED.tag===r.k?'selected':''}>${esc(r.k==='LSG Rest Day'?'LSG Off · LSG Rest Day':r.k==='Mandatory Rest Day'?'Mandatory Off · Mandatory Rest Day':r.k)}</option>`).join('')}</select></label><p class="note">Choose Whole day or Selected hours for time off. Selected hours keeps the rest of the shift working and removes staffing only during that interval. One time-off reason per employee/day; breaks may not overlap it. LSG and Mandatory rest days are sent as time-off entries when published, using the team’s existing reason. Existing conflicting time off is held for review. Other manually plotted absence reasons remain tool-only. Blank Off days are not assumed to be a rest day.</p><p class="note">${GED.tag && GED.tag!=='OFF'?'Planned shift time (reason tag is saved in the tool only)':'Teams label: <b>Working day</b> · Shift notes'}: <b id="geAutoNote">${hm(GED.s)}–${hm(GED.e)}</b>. Activities use the updated publishing connection. Times are in ${esc(W.zoneOf(W.AGI[GED.id]))}.</p><div class="cols c2"><label class="field">Time-off duration<select class="in" id="gePartial"><option value="full" ${!GED.win?'selected':''}>Whole day</option><option value="part" ${GED.win?'selected':''}>Selected hours only</option></select></label><label class="field">Selected time off paid?<select class="in" id="gePaid"><option value="" ${typeof GED.paid!=='boolean'?'selected':''}>Choose paid or unpaid</option><option value="yes" ${GED.paid===true?'selected':''}>Paid</option><option value="no" ${GED.paid===false?'selected':''}>Unpaid</option></select></label><label class="field">Time off start (HH:mm)<input class="in" id="geLeaveS" type="time" value="${hm(GED.win?.[0]??GED.s)}"></label><label class="field">Time off start day<select class="in" id="geLeaveSD"><option value="0">Shift date</option><option value="1" ${GED.win?.[0]>=1440?'selected':''}>Next day</option></select></label><label class="field">Time off end (HH:mm)<input class="in" id="geLeaveE" type="time" value="${hm(GED.win?.[1]??GED.e)}"></label><label class="field">Time off end day<select class="in" id="geLeaveED"><option value="0">Shift date</option><option value="1" ${(GED.win?.[1]??GED.e)>=1440?'selected':''}>Next day</option></select></label></div><div class="cols c2"><label class="field">Shift start<input class="in" id="geS" type="time" step="60" value="${hm(GED.s)}"></label><label class="field">Shift end<input class="in" id="geE" type="time" step="60" value="${hm(GED.e)}"></label></div><div class="activity-tools"><button class="btn sm" data-a="gePreset" data-v="break">Add break</button><button class="btn sm" data-a="gePreset" data-v="lunch">Add lunch</button><button class="btn sm" data-a="gePreset" data-v="coaching">Add coaching</button><button class="btn sm" data-a="gePreset" data-v="meeting">Add meeting</button><button class="btn sm" data-a="geAdd">Other activity</button><button class="btn sm" data-a="geTen">Make breaks 10 minutes</button></div><div class="activity-edit-list">${GED.rows.map((b,i)=>`<section class="activity-row" data-i="${i}"><label class="activity-name">Name<input class="in" id="ga${i}name" value="${esc(b[4])}" aria-label="Activity ${i+1} name"></label><label>Code<input class="in" id="ga${i}code" value="${esc(b[5])}" aria-label="Activity ${i+1} code"></label><label>Colour<select class="in" id="ga${i}theme" aria-label="Activity ${i+1} colour">${['yellow','blue','green','purple','pink','gray'].map(c=>`<option ${b[6]===c?'selected':''}>${c}</option>`).join('')}</select></label><label>Start<input class="in" id="ga${i}s" type="time" step="60" value="${hm(b[0])}" aria-label="Activity ${i+1} start"></label><label>Minutes<input class="in" id="ga${i}duration" type="number" min="1" max="1440" step="1" value="${b[1]-b[0]}" aria-label="Activity ${i+1} minutes"></label><label>Paid?<select class="in" id="ga${i}paid" aria-label="Activity ${i+1} paid"><option value="yes" ${b[3]?'selected':''}>Paid</option><option value="no" ${b[3]?'':'selected'}>Unpaid</option></select></label><label>Type<select class="in" id="ga${i}type" aria-label="Activity ${i+1} type">${[['break','Break'],['lunch','Lunch'],['activity','Other activity']].map(([k,n])=>`<option value="${k}" ${b[2]===k?'selected':''}>${n}</option>`).join('')}</select></label><span class="activity-end">Ends <b id="ga${i}end">${hm(b[1])}</b></span><button class="btn sm" data-a="geRemove" data-v="${i}">Remove activity ${i+1}</button></section>`).join('')}</div><p class="foot-note">Start and duration allow exact minutes, including 10-minute breaks. Paid hours subtract only activities marked Unpaid. Activities must fit inside the shift and cannot overlap.</p>${B.sel.size>1?`<label class="field">Stagger activities across selected people (minutes)<input class="in" type="number" min="0" max="30" id="geStagger" value="10"></label><p class="meta">Applies this activity pattern relative to each person’s shift start for this day. Four stagger groups spread breaks; review staffing before publishing.</p><button class="btn" data-a="geSpread">Apply to ${B.sel.size} selected people</button>`:''}`;}
 function addEditorActivity(kind){try{readActivityEditor();const preset={break:[15,'break',true,'Break','Br','yellow'],lunch:[60,'lunch',false,'Lunch','Lu','blue'],coaching:[30,'activity',true,'Coaching','Co','green'],meeting:[30,'activity',true,'Team meeting','Mt','purple'],other:[15,'activity',true,'Activity','Ac','purple']}[kind];if(!preset)return;const [minutes,type,paid,name,code,colour]=preset;let start=null;for(let m=GED.s+30;m+minutes<=GED.e-30;m+=5){if(!GED.rows.some(b=>m<b[1]&&m+minutes>b[0])){start=m;break;}}if(start===null)throw Error('No space for '+name+'. Adjust or remove an existing activity first.');GED.rows.push([start,start+minutes,type,paid,name,code,colour]);GED.rows.sort((a,b)=>a[0]-b[0]);redrawActivityEditor();}catch(e){toast(e.message);}}
 function redrawActivityEditor(){ $('drB').innerHTML=activityEditorBody(); }
 function gEditor(id,day=B.gday,win){const a=W.AGI[id],code=bCode(a,day);GED.id=id;GED.day=day;GED.tag=bReason(a,day)||(code==='OFF'?'OFF':'');GED.s=code==='OFF'?(B.spans[bKey(id,day)]?.[0]??(W.sched(a,day).restStart??480)):W.SHIFTS[code].s;GED.e=code==='OFF'?(B.spans[bKey(id,day)]?.[1]??(W.sched(a,day).restEnd??990)):W.SHIFTS[code].e;GED.win=win||bPart(a,day);GED.paid=B.spans[bKey(id,day)]?.[3]??W.sched(a,day).absence?.paid;if(win&&!GED.tag)GED.tag='Holiday/VTO';GED.rows=W.activityRows(code==='OFF'?W.defaultBreaks(a,day,'D'):gBreaks(a,day));open(`${esc(a.name)} · ${fmtD(day)}`,activityEditorBody(),`<button class="btn bad" data-a="geOff" data-v="${id}">Make it Off</button><span style="flex:1"></span><button class="btn" data-a="close">Cancel</button><button class="btn pri" data-a="geSave" data-v="${id}">Apply to draft</button>`);}
@@ -6377,7 +6403,7 @@ const A = {
   bulkPreview:()=>bulkActivityPreview(),
   bulkApply:()=>bulkActivityApply(),
   geOff: el => { const k = bKey(el.dataset.v, GED.day); B.undo.push([['c', k, B.draft[k]], ['b', k, B.brk[k]], ['t',k,B.tags[k]],['s',k,B.spans[k]]]); B.redo = []; delete B.spans[k];B.tags[k]='OFF'; B.draft[k] = 'OFF'; delete B.brk[k]; close(); render(); },
-  geSave:el=>{try{const tag=$('geReason').value;readActivityEditor();const partial=$('gePartial').value==='part',code=tag==='OFF'||W.RCFG[tag]?.rest?'OFF':W.ensureTemplate(GED.s,GED.e),rows=tag&&!partial?[]:W.validateActivities(GED.rows,code);let win=null,paid;if(partial){if(!tag||tag==='OFF'||W.RCFG[tag]?.rest)throw Error('Choose a time-off reason for selected hours');const min=id=>{const v=$(id).value;if(!/^\d{2}:\d{2}$/.test(v))throw Error('Enter exact time-off times');return Number(v.slice(0,2))*60+Number(v.slice(3));};win=W.validateAbsenceWindow([min('geLeaveS')+Number($('geLeaveSD').value)*1440,min('geLeaveE')+Number($('geLeaveED').value)*1440],code,rows);if(!['yes','no'].includes($('gePaid').value))throw Error('Choose paid or unpaid time off');paid=$('gePaid').value==='yes';}const k=bKey(GED.id,GED.day),batch=[['c',k,B.draft[k]],['b',k,B.brk[k]],['t',k,B.tags[k]],['s',k,B.spans[k]]];B.spans[k]=tag?[GED.s,GED.e,win,paid]:undefined;B.draft[k]=code;B.brk[k]=rows;const prevTag=W.sched(W.AGI[GED.id],GED.day).rest||W.sched(W.AGI[GED.id],GED.day).absence?.reason||(W.sched(W.AGI[GED.id],GED.day).code==='OFF'?'OFF':'');if(partial||tag!==prevTag||tag==='OFF'||W.RCFG[tag]?.rest||(tag&&tag!=='OFF'&&!W.RCFG[tag]?.rest&&!W.fullOff(W.sched(W.AGI[GED.id],GED.day))))B.tags[k]=tag;else delete B.tags[k];if(code===W.sched(W.AGI[GED.id],GED.day).code)delete B.draft[k];B.undo.push(batch);B.redo=[];close();render();}catch(e){toast(e.message);}},
+  geSave:el=>{try{const tag=$('geReason').value;readActivityEditor();const partial=$('gePartial').value==='part',code=tag==='OFF'||W.RCFG[tag]?.rest?'OFF':W.ensureTemplate(GED.s,GED.e),rows=tag&&!partial?[]:W.validateActivities(GED.rows,code);let win=null,paid;if(partial){if(!tag||tag==='OFF'||W.RCFG[tag]?.rest)throw Error('Choose a time-off reason for selected hours');const min=id=>{const v=$(id).value;if(!/^\d{2}:\d{2}$/.test(v))throw Error('Enter exact time-off times');return Number(v.slice(0,2))*60+Number(v.slice(3));};win=W.validateAbsenceWindow([min('geLeaveS')+Number($('geLeaveSD').value)*1440,min('geLeaveE')+Number($('geLeaveED').value)*1440],code,rows);if(!['yes','no'].includes($('gePaid').value))throw Error('Choose paid or unpaid time off');paid=$('gePaid').value==='yes';}const k=bKey(GED.id,GED.day),batch=[['c',k,B.draft[k]],['b',k,B.brk[k]],['t',k,B.tags[k]],['s',k,B.spans[k]]];const theme=bTheme(W.AGI[GED.id],GED.day);B.spans[k]=tag||theme?[GED.s,GED.e,win,paid,theme]:undefined;B.draft[k]=code;B.brk[k]=rows;const prevTag=W.sched(W.AGI[GED.id],GED.day).rest||W.sched(W.AGI[GED.id],GED.day).absence?.reason||(W.sched(W.AGI[GED.id],GED.day).code==='OFF'?'OFF':'');if(partial||tag!==prevTag||tag==='OFF'||W.RCFG[tag]?.rest||(tag&&tag!=='OFF'&&!W.RCFG[tag]?.rest&&!W.fullOff(W.sched(W.AGI[GED.id],GED.day))))B.tags[k]=tag;else delete B.tags[k];if(code===W.sched(W.AGI[GED.id],GED.day).code)delete B.draft[k];B.undo.push(batch);B.redo=[];close();render();}catch(e){toast(e.message);}},
   gePreset:el=>addEditorActivity(el.dataset.v),
   geAdd:()=>addEditorActivity('other'),
   geRemove:el=>{readActivityEditor();GED.rows.splice(+el.dataset.v,1);redrawActivityEditor();},
@@ -6404,9 +6430,9 @@ const A = {
   bDay: el => { B.day = el.dataset.v; render(); },
   bSel: el => { el.checked ? B.sel.add(el.dataset.v) : B.sel.delete(el.dataset.v); render(); },
   bSelAll: el => { const ags = bAgents(); if (el.checked) ags.forEach(a => B.sel.add(a.id)); else B.sel.clear(); render(); },
-  bCopyRow: el => { const a = W.AGI[el.dataset.v]; B.clip = { id:a.id, name:a.name, codes:bDays().map(d => bCode(a, d)) }; toast(`Copied ${a.name}'s ${B.len === 7 ? 'week' : '2 weeks'} · tick people and Paste`); render(); },
-  bPaste: () => { const b = []; B.sel.forEach(id => { if (id === B.clip.id) return; bDays().forEach((d, i) => bSet(b, id, d, B.clip.codes[i % B.clip.codes.length])); }); bCommit(b); toast(`Pasted to ${B.sel.size} people · ${b.length} cells`); render(); },
-  bPasteOne: el => { const b = []; bDays().forEach((d, i) => bSet(b, el.dataset.v, d, B.clip.codes[i % B.clip.codes.length])); bCommit(b); render(); },
+  bCopyRow: el => { const a = W.AGI[el.dataset.v]; B.clip = bClipboard(a,bDays()); toast(`Copied ${a.name}'s ${B.len === 7 ? 'week' : '2 weeks'} · tick people and Paste`); render(); },
+  bPaste: () => { const b = []; B.sel.forEach(id => { if (id === B.clip.id) return; bDays().forEach((d, i) => bPasteSnapshot(b,id,d,bClipAt(i))); }); bCommit(b); toast(`Pasted to ${B.sel.size} people · ${b.length} cells`); render(); },
+  bPasteOne: el => { const b = []; bDays().forEach((d, i) => bPasteSnapshot(b,el.dataset.v,d,bClipAt(i))); bCommit(b); render(); },
   /* send the whole visible week (working days from today on) as it stands in the tool, whether or not each day changed here.
      The publisher replaces what Teams has for those days, so sending twice does not duplicate. Off days are not sent (they would delete Teams shifts). */
   bSendWeek: () => {
@@ -6422,25 +6448,27 @@ const A = {
         if (s.remoteOT.length || s.remoteExtra.length) { held.extra++; return false; }             // OT or a second shift in Teams would be replaced by one shift
         if (s.absence && (W.RCFG[s.absence.reason] || {}).partial) { held.label++; return false; } // Late in / Early Out labels would be lost
         return true; }) }; }).filter(x => x.dates.length);
+    const restPlan=ags.flatMap(a=>['LSG Rest Day','Mandatory Rest Day'].map(reason=>({a,reason,dates:days.filter(d=>d>=today[a.acc]&&W.sched(a,d).rest===reason)}))).filter(x=>x.dates.length);
     const heldN = held.teams + held.extra + held.label, heldTxt = heldN ? `<p class="note warn">${heldN} day${heldN > 1 ? 's are' : ' is'} kept as they are in Teams and not sent: ${[held.teams && `${held.teams} newer in Teams or needing review (see Teams changes)`, held.extra && `${held.extra} with OT or a second shift in Teams`, held.label && `${held.label} with Late in / Early Out`].filter(Boolean).join(' · ')}.</p>` : '';
-    if (!plan.length) return toast(heldN ? `Nothing to send: ${heldN} day${heldN > 1 ? 's are' : ' is'} kept as in Teams (OT, second shifts, Late in/Early Out or newer Teams changes).` : 'No working days from today on in this view.');
-    S.sendWeek = plan;
+    if (!plan.length&&!restPlan.length) return toast(heldN ? `Nothing to send: ${heldN} day${heldN > 1 ? 's are' : ' is'} kept as in Teams (OT, second shifts, Late in/Early Out or newer Teams changes).` : 'No working days from today on in this view.');
+    S.sendWeek = {shifts:plan,rests:restPlan};
     open('Send week to Teams?', `<p><b>${plan.reduce((t, x) => t + x.dates.length, 0)}</b> working days for <b>${plan.length}</b> ${plan.length > 1 ? 'people' : 'person'}, ${fmtS(days[0])} – ${fmtS(days[days.length - 1])}. Each day is sent as the tool shows it now and replaces what Teams has for that day.</p>
-      ${heldTxt}${gateSummary(plan.map(x => x.a.id))}<p class="meta">Off days, rest days and full-day leave are not sent. Past days (in each account's own time zone) are never sent. Notes typed on these shifts in Teams are replaced.</p>`,
+      ${restPlan.length?'<p><b>'+restPlan.reduce((n,x)=>n+x.dates.length,0)+'</b> named LSG / Mandatory rest days will be sent separately as time off. Existing conflicts are held for review.</p>':''}${heldTxt}${gateSummary([...new Set([...plan,...restPlan].map(x => x.a.id))])}<p class="meta">Normal Off and full-day leave are not sent by this action. Past days (in each account's own time zone) are never sent. Notes typed on these shifts in Teams are replaced.</p>`,
       `<button class="btn" data-a="close">Cancel</button><button class="btn pri" data-a="bSendWeekGo">Send to Teams</button>`);
   },
-  bSendWeekGo: () => { const plan = S.sendWeek || []; S.sendWeek = null; close();
+  bSendWeekGo: () => { const saved=S.sendWeek||{},plan=Array.isArray(saved)?saved:saved.shifts||[],rests=saved.rests||[]; S.sendWeek = null; close();
     plan.forEach(x => W.queueSync(x.a, `Send week to Teams (${x.dates.length} day${x.dates.length > 1 ? 's' : ''})`, x.dates, 'schedule/shifts (batch)'));
+    rests.forEach(x=>W.queueSync(x.a,'Plot '+x.reason,x.dates,'schedule/timesOff',null,null,{restOnly:true,restReason:x.reason}));
     W.audit('Schedule', 'Week sent to Teams', plan.length + ' people', '', plan.reduce((t, x) => t + x.dates.length, 0) + ' days', 'Edit schedules · whole week', W.ME.name);
-    toast('Sending ' + plan.length + ' ' + (plan.length > 1 ? 'people' : 'person') + ' to Teams · progress shows on each person'); render(); },
+    toast('Queued '+(plan.length+rests.length)+' publishing jobs for working shifts and rest days · check each person’s status'); render(); },
   bCopyWeek: () => { const b = [], ids = B.sel.size ? [...B.sel] : bAgents().map(a => a.id), n = { leave:0, none:0 }, pl = x => x === 1 ? '' : 's';
-    ids.forEach(id => { const a = W.AGI[id]; bDays().forEach(d => { const src = addD(d, -B.len), c = bCopySource(a, src); if (bLocked(a, src)) n[c == null ? 'none' : 'leave']++; if (c != null) bSet(b, id, d, c); }); });
-    bCommit(b); toast(`Copied the previous ${B.len === 7 ? 'week' : '2 weeks'} · ${b.length} cells changed${n.leave ? ` · ${n.leave} leave day${pl(n.leave)} copied as the usual shift` : ''}${n.none ? ` · ${n.none} leave day${pl(n.none)} left as is (no usual shift on record)` : ''}`); render(); },
+    ids.forEach(id => { const a = W.AGI[id]; bDays().forEach(d => { const src = addD(d, -B.len), c = bCopySource(a, src); if (bLocked(a, src)) n[c == null ? 'none' : 'leave']++; if (c != null) bPasteSnapshot(b,id,d,bCopySnapshot(a,src)); }); });
+    bCommit(b); toast(`Copied the previous ${B.len === 7 ? 'week' : '2 weeks'} · ${new Set(b.map(x=>x.length===3?x[1]:x[0])).size} cells changed${n.leave ? ` · ${n.leave} leave day${pl(n.leave)} copied as the usual shift` : ''}${n.none ? ` · ${n.none} leave day${pl(n.none)} left as is (no usual shift on record)` : ''}`); render(); },
   bNoSch: () => { B.noSch = !B.noSch; B.sel.clear(); render(); },
   bCopyLast: () => { const b = [], ids = B.sel.size ? [...B.sel] : bAgents().map(a => a.id), missing = [];
     ids.forEach(id => { const a = W.AGI[id], p = a && W.lastSchedule(a, B.from); if (!p) return a && missing.push(a.name);
-      bDays().forEach(d => { const src = addD(p.ws, W.diffD(weekStart(d), d)), c = bCopySource(a, src); if (c != null) bSet(b, id, d, c); }); });
-    bCommit(b); toast(`Copied last schedule for ${ids.length - missing.length} ${ids.length - missing.length === 1 ? 'person' : 'people'} · ${b.length} cells${missing.length ? ` · no earlier schedule for ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ' +' + (missing.length - 3) : ''}` : ''}. Review, then publish.`); render(); },
+      bDays().forEach(d => { const src = addD(p.ws, W.diffD(weekStart(d), d)), c = bCopySource(a, src); if (c != null) bPasteSnapshot(b,id,d,bCopySnapshot(a,src)); }); });
+    bCommit(b); toast(`Copied last schedule for ${ids.length - missing.length} ${ids.length - missing.length === 1 ? 'person' : 'people'} · ${new Set(b.map(x=>x.length===3?x[1]:x[0])).size} cells${missing.length ? ` · no earlier schedule for ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ' +' + (missing.length - 3) : ''}` : ''}. Review, then publish.`); render(); },
   bApplyPat: () => { const P = W.PATTERNS[$('bPat').value], b = []; B.sel.forEach(id => bDays().forEach((d, i) => bSet(b, id, d, P.w.length === 7 ? P.w[dow(d)] : P.w[((Math.floor(W.diffD(B.from, d) / 7)) % 2) * 7 + dow(d)]))); bCommit(b); toast(`${P.name} applied to ${B.sel.size} · ${b.length} cells`); render(); },
   bSwap: () => { const prev = B.sw || {}; B.sw = { mode:B.sel.size === 2 ? 'people' : 'weeks', w:prev.w || { 0:true, 7:false }, first:prev.first ?? 0, dows:prev.dows || new Set([0, 1, 2, 3, 4, 5, 6]) };
     open('Swap schedules', bSwapBody(), `<button class="btn" data-a="close">Cancel</button><button class="btn pri" data-a="bSwapGo">Add swap to draft</button>`); },
@@ -6457,7 +6485,7 @@ const A = {
   bNewSave: () => { const t = v => { const [h, m] = v.split(':').map(Number); return h * 60 + m; }; if (!$('bNs').value || !$('bNe').value || $('bNs').value === $('bNe').value) return toast('Set a start and an end time');
     const code = W.saveTemplate(t($('bNs').value), t($('bNe').value)); B.tool = code; B.newT = false; toast(`${W.shiftLabel(code)} saved${DB.on ? ' for everyone' : ''} · ★ in the palette`); render(); },
   bPublish: () => { const ch = bChanges(); if (!ch.length) return toast('No draft changes to review');
-    const tagWarning=ch.some(c=>c.tag!==undefined)?'<p class="note">Day status / absence tags will be saved in this tool only. Teams time-off creation is not connected. Record the same reason in Teams separately.</p>':'';
+    const tagWarning=ch.some(c=>c.tag!==undefined)?'<p class="note">LSG and Mandatory rest days are sent as separate Teams time-off entries, retaining their reason. Existing conflicts are held for review. Other manually plotted absence reasons stay tool-only.</p>':'';
     const ppl = new Set(ch.map(c => c.id)), warn = [...ppl].map(id => W.AGI[id]).filter(a => bChecks(a, bDays()).warn.length);
     open('Publish to Shifts?', `<p><b>${ch.length}</b> shift change${ch.length > 1 ? 's' : ''} for <b>${ppl.size}</b> ${ppl.size > 1 ? 'people' : 'person'} in ${esc([...new Set([...ppl].map(id => lobName(W.AGI[id].key)))].slice(0, 4).join(', '))}${new Set([...ppl].map(id => W.AGI[id].key)).size > 4 ? '…' : ''}.</p>
       ${ch.length ? `<div class="cols c2"><div class="field"><label class="f" for="pubR">Reason for the change <span style="color:var(--bad)">*</span></label><select class="in" id="pubR" style="width:100%"><option value="">Choose a reason…</option>${W.CHANGE_REASONS.map(r => `<option ${(ch.some(c => c.swap) ? r === 'Shift swap' : lastWhy().reason === r) ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></div>
@@ -6470,7 +6498,7 @@ const A = {
       `<button class="btn" data-a="close">Keep editing</button><button class="btn pri" data-a="bPublishGo">Publish ${ch.length} change${ch.length > 1 ? 's' : ''}</button>`); },
   bPublishGo: async () => {await loadPlanningControls();if(DB.on&&!PC.loaded)return toast('Cannot verify schedule locks. Try again.');const ch = bChanges(), rs = $('pubR'); if (rs && !rs.value) { rs.focus(); return toast('Choose the reason for the change'); }
     if (rs) keepWhy(rs.value, $('pubM') ? $('pubM').value.trim() : '');
-    let r;try {r = W.publishDraft(ch, 'Edit schedules', rs ? rs.value : '', $('pubM') ? $('pubM').value.trim() : '', $('pubN') ? $('pubN').value.trim() : '');}catch(e){return toast(e.message);} B.draft = {}; B.brk = {}; B.tags = {}; B.spans={}; B.undo = []; B.redo = []; close(); toast(DB.on ? `Saved ${r.shifts} shifts with activities · check publishing status` : `Saved ${r.shifts} sample shifts with activities · no real shifts sent`); render(); },
+    let r;try {r = W.publishDraft(ch, 'Edit schedules', rs ? rs.value : '', $('pubM') ? $('pubM').value.trim() : '', $('pubN') ? $('pubN').value.trim() : '');}catch(e){return toast(e.message);} B.draft = {}; B.brk = {}; B.tags = {}; B.spans={}; B.undo = []; B.redo = []; close(); toast(DB.on ? `Saved ${r.cells} schedule changes · check working-shift and rest-day publishing status` : `Saved ${r.shifts} sample shifts with activities · no real shifts sent`); render(); },
   goInactive: () => { S.page = 'inactive'; render(); scrollTo(0, 0); },
   inAsk: el => { const a = W.AGI[el.dataset.v]; a.tlAsked = true; W.audit('Roster', 'Removal requested by team lead', a.name, '', 'Asked WFM to remove future shifts', a.inactiveWhy || ''); toast('WFM notified in Teams · they will remove the shifts'); render(); },
   inClear: el => { const n = W.clearInactiveShifts(el.dataset.v); toast(`${n} future shift${n === 1 ? '' : 's'} removed · deletion sent to Shifts`); render(); },
@@ -6653,7 +6681,7 @@ const A = {
   auF: el => { S.auF = el.dataset.v; render(); },
   auPick: el => { el.checked ? S.auPick.add(el.dataset.v) : S.auPick.delete(el.dataset.v); render(); },
   auCopyPrev: async el => { const a = W.AG.find(x => x.id === el.dataset.v), ws = addD(weekStart(TODAY), 7 * S.auWk), p = a && W.lastSchedule(a, ws); if (!p) return toast('No earlier schedule found');
-    const text = `${a.name} · last schedule, week of ${fmtD(p.ws)}\n` + p.ss.map(s => `${W.DOW[dow(s.d)]} ${fmtS(s.d)}\t${W.shiftLabel(s.code)}${s.absence ? ' (' + s.absence.reason + ')' : ''}`).join('\n');
+    const text = `${a.name} · last schedule, week of ${fmtD(p.ws)}\n` + p.ss.map(s => `${W.DOW[dow(s.d)]} ${fmtS(s.d)}\t${s.rest||W.shiftLabel(s.code)}${s.absence ? ' (' + s.absence.reason + ')' : ''}`).join('\n');
     const done = () => toast(`Copied ${a.name}'s week of ${fmtD(p.ws)} · paste it into Shifts or Excel`);
     try { await navigator.clipboard.writeText(text); return done(); } catch (e) {}
     const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
