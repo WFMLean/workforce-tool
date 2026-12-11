@@ -1,3 +1,24 @@
+/* Attendance exports use calendar dates; nightly shifts belong to their start date.
+   Associate only a unique shift containing the clock-in. Keep raw source rows unchanged. */
+function dailyLoginSessions(a,d) {
+  if(!a.real)return logins(a,d);
+  const list=[];
+  [-1,0,1].forEach(delta=>{
+    const sourceDay=addD(d,delta);
+    logins(a,sourceDay).forEach(x=>{
+      const candidates=[];
+      [-1,0,1].forEach(shiftDelta=>{
+        const day=addD(sourceDay,shiftDelta),s=sched(a,day),i=x.i-shiftDelta*1440;
+        if(s.working&&!fullOff(s)&&i>=s.s-CFG.grace&&i<s.e)candidates.push({day,inside:i>=s.s});
+      });
+      const inside=candidates.filter(c=>c.inside),matches=inside.length?inside:candidates;
+      const target=matches.length===1?matches[0].day:sourceDay;
+      if(target!==d)return;
+      list.push({...x,i:x.i+delta*1440,o:x.o+delta*1440,sourceDay,dateAligned:target!==sourceDay,dateAmbiguous:matches.length>1});
+    });
+  });
+  return list.sort((x,y)=>x.i-y.i||x.o-y.o).filter((x,i,all)=>!i||x.i!==all[i-1].i||x.o!==all[i-1].o||x.unknownEnd!==all[i-1].unknownEnd);
+}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1474,14 +1495,14 @@ function dailyOut(d, f = {}) {
     const day = d || accountClock(a).day, s = sched(a, day);
     if (!s.working) return;
     out.scheduled++;
-    const reason = s.absence?.reason || '', rc = RCFG[reason] || {}, segments = workSegments(s,s.e), ses=logins(a,day).slice().sort((x,y)=>x.i-y.i);
+    const reason = s.absence?.reason || '', rc = RCFG[reason] || {}, segments = workSegments(s,s.e), ses=dailyLoginSessions(a,day);
     let status;
     if (fullOff(s) || !segments.length) status = 'leave';
     else {
       const start = segments[0][0], lim = limitFor(day,a);
       if (ses.length) {
         const overlaps = ses.some(x=>segments.some(([b,e])=>Math.min(x.o,e)>Math.max(x.i,b)));
-        status=overlaps||hasUnknownLogout(ses)?'present':'outside';
+        status=ses.some(x=>x.dateAmbiguous)?'outside':overlaps||hasUnknownLogout(ses)?'present':'outside';
       }
       else if (lim < start + CFG.grace) status='upcoming';
       // An account/day marker may come from just one person in a partial file.
@@ -1494,9 +1515,9 @@ function dailyOut(d, f = {}) {
     if (status === 'absent' || status === 'waiting') out.noLogin++;
     const when=m=>addD(day,Math.floor(m/1440))+' '+hm(m), merged=[];
     ses.forEach(x=>{const last=merged[merged.length-1];if(last&&x.i<=last[1])last[1]=Math.max(last[1],x.o);else merged.push([x.i,x.o]);});
-    const first=ses.length?ses[0].i:null, last=ses.length?ses.reduce((a,b)=>b.o>a.o?b:a):null, meta=LOGIN_META[kOf(a.id,day)]||{};
+    const first=ses.length?ses[0].i:null, last=ses.length?ses.reduce((a,b)=>b.o>a.o?b:a):null, meta=LOGIN_META[kOf(a.id,ses[0]?.sourceDay||day)]||{};
     const unverifiedEnd=hasUnknownLogout(ses);
-    const warning=[unverifiedEnd?'Login recorded; verify logout and duration':'',reason&&ses.some(x=>(fullOff(s)?[[s.s,s.e]]:s.absence?.win||[]).some(([b,e])=>Math.min(x.o,e)>Math.max(x.i,b)))?'Login overlaps recorded leave · review':''].filter(Boolean).join(' · ');
+    const warning=[ses.some(x=>x.dateAligned)?'Calendar-date login matched to overnight shift start date; source timestamps unchanged':'',ses.some(x=>x.dateAmbiguous)?'Clock-in overlaps multiple scheduled shifts; verify shift assignment':'',unverifiedEnd?'Login recorded; verify logout and duration':'',reason&&ses.some(x=>(fullOff(s)?[[s.s,s.e]]:s.absence?.win||[]).some(([b,e])=>Math.min(x.o,e)>Math.max(x.i,b)))?'Login overlaps recorded leave · review':''].filter(Boolean).join(' · ');
     out.rows.push({ a, d:day, s, shift:s.code, zone:zoneOf(a), status, reason, reportReason:status==='absent'?(reason?reason+' + No login recorded (remaining work)':'No login recorded'):reason, attendanceDataUnavailable:!ses.length&&!loginKnown(a,day),
       actualLogin:first==null?'':when(first),actualLogout:unverifiedEnd?'Not verified':last?(last.open?'Still logged in':when(last.o)):'',loggedMinutes:unverifiedEnd?null:merged.reduce((n,[b,e])=>n+Math.max(0,e-b),0),afterStartMinutes:first==null?null:Math.max(0,first-s.s),
       attendanceSource:meta.source||(ses.length?'Imported attendance record':''),attendanceImportedAt:meta.importedAt||'',attendanceWarning:warning,
@@ -1595,7 +1616,7 @@ function dailyOutEmail(r, labels = {}, opt = {}) {
   if(want.some(k=>['present','absent','waiting','outside'].includes(k)))groups.push({k:'tardy',t:'Tardiness',rows:metrics.late,cols:base.concat(login,[['Minutes late',x=>x.tardyMinutes]]).filter(c=>!c[2]||metrics.late.some(x=>c[1](x)!=='—')),tone:'#B54708',note:'First login compared with the first scheduled working segment, after approved leave. '+lateRuleText()+'.'});
   const summary = [['Scheduled',r.scheduled],['Login recorded',r.present],['Outside shift',r.outside],['No login',r.noLogin],['On leave',r.leave],['No data',r.missing],['Upcoming',r.upcoming]].map(([l,v])=>[l,v??0]);
   const rates=[['Attendance %',metrics.attendance],['Total ABS %',metrics.absence],['Planned ABS %',metrics.planned],['Unplanned ABS %',metrics.unplanned],['Tardy agent-days',metrics.late.length],['Tardiness %',metrics.tardiness],['Late minutes',metrics.late.reduce((n,x)=>n+x.tardyMinutes,0)]];
-  const rateNote=`Attendance % uses the same eligible scheduled-hours basis as ABS: (scheduled hours minus total recorded absence hours) / scheduled hours. It includes planned leave and is not a measurement of actual worked hours. Attendance is N/A while eligible shifts still have pending attendance or outside-shift records (${metrics.attendanceUnresolved} agent-days), or unknown partial absence durations (${metrics.partialUnknown}). Upcoming shifts are excluded. Tardiness % = late / login-recorded agent-days. ABS rates use recorded absence hours / ${hours(metrics.scheduledMinutes)} eligible scheduled hours; Paid PTO, Vacation and Personal time-off are included in planned absence; rest days, VTO and other configured non-ABS reasons are removed. Ended scheduled shifts without a recorded login count as unplanned absence (${metrics.noLoginAbsenceDays} agent-days / ${hours(metrics.noLoginAbsenceMinutes)} h), including missing attendance records. Ongoing and upcoming shifts are not counted as no-login absence. This is a reporting classification and does not change the attendance source or plot leave in Teams. Total ABS includes unclassified recorded reasons (${hours(metrics.unclassifiedMinutes)} h). Unknown partial absence duration: ${metrics.partialUnknown}. Totals cover the full selected scope, before the detail status filter.`;
+  const rateNote=`Attendance % uses the same eligible scheduled-hours basis as ABS: (scheduled hours minus total recorded absence hours) / scheduled hours. It includes planned leave and is not a measurement of actual worked hours. Attendance is N/A while eligible shifts still have pending attendance or outside-shift records (${metrics.attendanceUnresolved} agent-days), or unknown partial absence durations (${metrics.partialUnknown}). Upcoming shifts are excluded. Tardiness % = late / login-recorded agent-days. ABS rates use recorded absence hours / ${hours(metrics.scheduledMinutes)} eligible scheduled hours; Paid PTO, Vacation and Personal time-off are included in planned absence; rest days, VTO and other configured non-ABS reasons are removed. Ended scheduled shifts without a recorded login count as unplanned absence (${metrics.noLoginAbsenceDays} agent-days / ${hours(metrics.noLoginAbsenceMinutes)} h), including missing attendance records. Ongoing and upcoming shifts are not counted as no-login absence. This is a reporting classification and does not change the attendance source or plot leave in Teams. Total ABS includes unclassified recorded reasons (${hours(metrics.unclassifiedMinutes)} h). Unknown partial absence duration: ${metrics.partialUnknown}. Calendar-date attendance is matched to a unique overnight shift containing its clock-in; source timestamps and unverified logouts are preserved. Totals cover the full selected scope, before the detail status filter.`;
   const reasonRows=Object.values(metrics.reasons).sort((a,b)=>b.minutes-a.minutes||a.reason.localeCompare(b.reason));
   const intro = `Below is the attendance summary for ${accTxt}${locTxt !== 'All locations' ? ' · ' + locTxt : ''}, ${dateTxt}. Totals cover all scheduled agents in scope; details follow the selected view.`;
   const tzNote = multiZone ? 'Shift times are in each agent’s local time zone.' : `Shift times are ${city(zones[0] || 'America/Bogota')} time.`;
