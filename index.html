@@ -5252,7 +5252,7 @@ async function dbLoadLive(p) {
 async function dbLoadSites(force=false){
  if(!DB.on||!DB.profile)return false;const user=DB.profile.id;
  const result=await DB.sb.from('wft_settings').select('key,value,updated_at').like('key','siteAssignments:%');
- if(DB.profile?.id!==user||!S.auth)return false;
+ if(DB.profile?.id!==user||(!force&&!S.auth))return false;
  if(result.error){DB.siteAssignmentsError=result.error.message;return false;}
  const rows=(result.data||[]).flatMap(x=>{const acc=x.key.slice('siteAssignments:'.length);return inScope(acc)&&Array.isArray(x.value?.rows)?x.value.rows.filter(r=>r.acc===acc):[];});
  const sig=JSON.stringify(rows);if(!force&&DB.siteAssignmentsUser===user&&DB.siteAssignmentsSignature===sig)return false;
