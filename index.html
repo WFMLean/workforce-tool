@@ -2150,7 +2150,6 @@ function rosterStation(r) {
 }
 const lobIdFor = (site, station) => `${LOCSHORT[site] || (site || '—').slice(0, 3).toUpperCase()} · ${station}`;
 function regroup(accId) {              // re-key the account's people by roster location + station (falls back to their current group)
-  const R = ROSTERS[accId]; if (!R) return;
   const groups = {}, plan = [];
   AG.filter(a => a.acc === accId).forEach(a => {
     const r = a.rosterRow; let site, station;
@@ -2163,6 +2162,26 @@ function regroup(accId) {              // re-key the account's people by roster 
 }
 /* ---------- master roster (SharePoint "Active Roster" table) ---------- */
 const ROSTERS = {};
+/* Verified roster sites are person-specific; a mixed Shifts team is never assigned one guessed city. */
+let VERIFIED_SITES=[];
+function applyVerifiedSitesFor(accId){
+ const rows=VERIFIED_SITES.filter(r=>r.acc===accId),index=new Map();
+ rows.forEach(r=>{const key=r.personId;if(!index.has(key))index.set(key,[]);index.get(key).push(r);});let changed=false;
+ AG.filter(a=>a.acc===accId).forEach(a=>{
+  const matches=index.get(a.id)||[],r=matches.length===1?matches[0]:null,email=String(a.email||'').trim().toLowerCase(),prior=a.verifiedSite;
+  if(prior&&a.site===prior.site){a.site=prior.originalSite;delete a.verifiedSite;changed=true;}
+  if(!r||!email||email!==String(r.email||'').trim().toLowerCase()||!Object.values(LOCNAME).includes(siteName(r.site)))return;
+  const originalSite=a.site,unknown=!originalSite||originalSite==='Location not confirmed'||originalSite==='—';
+  if(!unknown)return; // A newer explicit Shifts/roster site wins; never move a known site silently.
+  a.site=siteName(r.site);a.verifiedSite={site:a.site,originalSite,source:r.source,sourceDate:r.sourceDate,match:r.match};changed=true;
+ });
+ if(changed)regroup(accId);return changed;
+}
+function applyVerifiedSites(rows){
+ const prior=new Set(VERIFIED_SITES.map(r=>r.acc));VERIFIED_SITES=Array.isArray(rows)?rows.filter(r=>r&&typeof r.acc==='string'&&typeof r.personId==='string'&&typeof r.email==='string'&&typeof r.site==='string'):[];
+ VERIFIED_SITES.forEach(r=>prior.add(r.acc));let changed=false;prior.forEach(acc=>{if(applyVerifiedSitesFor(acc))changed=true;});if(changed)emit();return changed;
+}
+
 /* roster-only people (on the roster, not in Shifts) get an id from their email, else their name, so the same person keeps the same id
    in every session. The old ids used a running count, which changed each sign-in and was reused for other people. */
 const idHash = t => { let a = 5381, b = 52711; for (const ch of t) { const c = ch.charCodeAt(0); a = (Math.imul(a, 33) ^ c) >>> 0; b = (Math.imul(b, 31) + c) >>> 0; } return a.toString(36) + b.toString(36); };
@@ -2447,6 +2466,7 @@ function loadLiveTeam(accId, J, opt = {}) {
   if (!LIVE.accs.includes(accId)) LIVE.accs.push(accId);
   LIVE.teams = LIVE.teams || {}; LIVE.teams[accId] = { site, people: Object.keys(stOf).length, shifts: (J.shifts || []).length, stations: groups.map(g => g.name), at: stamp() };
   if(ROSTERS[accId])enrichFromRoster(accId);
+  applyVerifiedSitesFor(accId);
   emit(); return LIVE.teams[accId];
 }
 /* the 60 s check: time off added or changed in Shifts since the last full load shows without a reload (2026-11-05: call-outs said "no tag"
@@ -3045,7 +3065,7 @@ global.WF = {
   get clock() { return WFc.clock; }, set clock(v) { WFc.clock = v; if (WFc.day === TODAY && Math.abs(v - realMin()) > 2) WFc.live = false; emit(); }, realMin,
   get floor() { return { day: WFc.day, clock: WFc.clock, live: WFc.live, zone: WFc.zone }; }, setFloor, lastClockDay,
   scheduleKnown,validateAbsenceWindow,absenceMinutes,paidMin,supervisorIds, teamLeadIds, leaderIds, sched, baseCode, patOn, shiftLabel, shiftShort, ensureTemplate, patternFromAgent, allocation, setAlloc, login, createUser, setUser, resetPw,
-  LOCNAME, LOCF, siteName, locOf, setLoc: v => { LOCF.v = v==='all'?'all':siteName(v); emit(); }, loginStamp, loginImportMatcher, loginOrder, breakPlan, postBreaks, publishDraft, defaultBreaks, breaksOf, paidMin, ARCHIVE, removeAccount, restoreAccount, inactiveFlags, setInactive, clearInactiveShifts, ROSTERS, importRoster, enrichFromRoster, loginKnown, importLogins, importTimesheet, isProjected, rollPreview, runRoll, setPub, tShort, swapVerdict, processSwap, acceptSwap,
+  LOCNAME, LOCF, siteName, applyVerifiedSites, locOf, setLoc: v => { LOCF.v = v==='all'?'all':siteName(v); emit(); }, loginStamp, loginImportMatcher, loginOrder, breakPlan, postBreaks, publishDraft, defaultBreaks, breaksOf, paidMin, ARCHIVE, removeAccount, restoreAccount, inactiveFlags, setInactive, clearInactiveShifts, ROSTERS, importRoster, enrichFromRoster, loginKnown, importLogins, importTimesheet, isProjected, rollPreview, runRoll, setPub, tShort, swapVerdict, processSwap, acceptSwap,
   swapMap, swapCheck, decideSwap, setSwapRule, swapDates, swapHolds,
   SHIFT_THEMES,shiftTheme,themeStyle,rcode, fullOff, otMinutes, otIntervals, otStats, setReason, savePatternTimes, scheduleAudit, lastSchedule, whatIf, addAccount,
   diffAgainst, teamsDiff, applyDiff, outList, dailyOut, dailyOutText, dailyOutEmail, dailyEmailMetrics, dailyClockExceptions, dashboardPeriodMetrics, dashboardMetricsFromRows, tardinessStatsFromRows, agentAttendanceReport, absWeekComparison, loginImportPerson, requestDecisionLabel, requestSyncNote, normalizeTeamMap, sendNotify, logins, adh, lateComparison, live, cov, reqCoverage, worst, verdict, absStats, plannedPtoStats, adhStats,
@@ -5215,6 +5235,7 @@ async function dbLoadLive(p) {
   const st2 = await DB.sb.from('wft_settings').select('key,value,updated_at').in('key', ['readUrl', 'pubUrl', 'pilot', 'acctz', 'opsPlanning']);
   Object.assign(OPS,{budgets:[],pages:{},balances:[],reasons:[],allocations:{},clockSource:null});
   (st2.data || []).forEach(x => { if(x.key === 'opsPlanning') applyOps(x.value); if (x.key === 'acctz') W.applyAccTz(x.value); if (x.key === 'readUrl') CONN.readUrl = x.value.url; if (x.key === 'pubUrl') CONN.pubUrl = x.value.url; if (x.key === 'pilot') { CONN.pilot = x.value; CONN.pilotAt = x.updated_at; } });
+  W.applyVerifiedSites([]); await dbLoadSites(true);
   await loadBalances();await loadPlanningControls();
   const ar = await DB.sb.from('wft_arrivals').select('*').gte('d', W.addD(TODAY, -2)); W.applySavedArrivals(ar.data);   // after every account's people exist
   DB.mute = false;
@@ -5227,6 +5248,15 @@ async function dbLoadLive(p) {
   dbProcessDrops(); dbFactsInfo();
   dbLoadTeams(p);
   setTimeout(() => dbSnapshotFacts(W.LIVE.accs.filter(x => !readAccs().includes(x))), 4000);   // Crane (portal feed); Shifts-read accounts snapshot after they load                                    // accounts read straight from Shifts (OnTrac, Riverstone…), in the background
+}
+async function dbLoadSites(force=false){
+ if(!DB.on||!DB.profile)return false;const user=DB.profile.id;
+ const result=await DB.sb.from('wft_settings').select('key,value,updated_at').like('key','siteAssignments:%');
+ if(DB.profile?.id!==user||!S.auth)return false;
+ if(result.error){DB.siteAssignmentsError=result.error.message;return false;}
+ const rows=(result.data||[]).flatMap(x=>{const acc=x.key.slice('siteAssignments:'.length);return inScope(acc)&&Array.isArray(x.value?.rows)?x.value.rows.filter(r=>r.acc===acc):[];});
+ const sig=JSON.stringify(rows);if(!force&&DB.siteAssignmentsUser===user&&DB.siteAssignmentsSignature===sig)return false;
+ DB.siteAssignmentsUser=user;DB.siteAssignmentsSignature=sig;DB.siteAssignmentsError='';W.applyVerifiedSites(rows);return true;
 }
 async function dbSyncPeople() {
  const session=DB.profile?.id;if(DB.peopleSync){if(DB.peopleSyncUser!==session){await DB.peopleSync.catch(()=>{});return dbSyncPeople();}DB.peopleSyncAgain=true;return DB.peopleSync;}
@@ -5627,6 +5657,7 @@ async function attendancePoll(){
  if(DB.attendance?.user!==user)DB.attendance={user,seen:{},failures:{}};
  const state=DB.attendance;let changed=false;
  try{
+  if(await dbLoadSites())changed=true;
   const result=await DB.sb.from('wft_clockins_revisions').select('account_id,revision');if(result.error)throw result.error;
   if(!S.auth||DB.profile?.id!==user||DB.attendance!==state)return;
   const versions=new Map((result.data||[]).map(x=>[x.account_id,String(x.revision)]));
