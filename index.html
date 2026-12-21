@@ -5648,25 +5648,44 @@ const sendPill = (id, short) => { const x = sendState(id);
     : !x.team ? '<span class="pill bad"><i></i>No Shifts team</span>' : x.mode === 'preview' ? '<span class="pill info"><i></i>Preview only</span>' : `<span class="pill ok"><i></i>${short ? 'Live' : 'Publishing'}</span>`; };
 const readAccs = () => { const P = CONN.pilot || {}; return (P.read || (P.accounts || []).filter(x => x === 'ONT')).filter(x => (CONN.standalone || x !== 'CRN') && W.ACC[x]); };
 function cacheNotice(){const cached=Object.entries(DB.teams||{}).filter(([acc,x])=>x.cachedAt&&x.st!=='ok'&&(S.acc==='all'||S.acc===acc));return cached.length?`<p class="note">Showing saved data while Teams Shifts loads: ${cached.map(([acc,x])=>esc(W.ACC[acc].name)+' ('+(x.feedAt?'Shifts read '+Math.max(0,Math.round((Date.now()-Date.parse(x.feedAt))/60000))+' min ago':'snapshot '+esc(new Date(x.cachedAt).toLocaleString()))+')').join(', ')}. Teams refresh ${cached.some(([,x])=>x.st==='failed')?'failed; these records may be stale':'is running'}.</p>`:'';}
-/* Crane's full snapshot is ~15 MB of JSON: saving it as jsonb hit the database statement timeout. Snapshots over 1 MB are saved gzipped
+/* Crane's full snapshot is ~15 MB of JSON: saving it as jsonb hit the database statement timeout. Snapshots over 100 KB are saved gzipped
    ({gz: base64, ~10x smaller}) and unpacked after reading; smaller ones stay plain. */
-async function packTeamCache(J){const s=JSON.stringify(J);if(s.length<1e6||typeof CompressionStream==='undefined')return J;
+async function packTeamCache(J){const s=JSON.stringify(J);if(s.length<100000||typeof CompressionStream==='undefined')return J;
  const b=new Uint8Array(await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());let bin='';for(let i=0;i<b.length;i+=32768)bin+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return {gz:btoa(bin)};}
 async function unpackTeamCache(P){if(!P||typeof P.gz!=='string')return P;const bin=atob(P.gz),b=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)b[i]=bin.charCodeAt(i);
  return JSON.parse(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text());}
 /* Team snapshots (wft_team_cache): shown at sign-in, and within 24 h only the last 2 weeks + next 5 are read again (no history fill).
    Switched off for a few minutes on 2026-10-30 after slow test loads that turned out to be Chrome slowing a background tab. */
 const TEAM_CACHE_ON = true;
-async function dbSaveTeamCache(acc,J){if(!TEAM_CACHE_ON||!DB.on||!['Admin','RTA'].includes(W.ME.role)||!J.complete||J.partial)return;const {error}=await DB.sb.from('wft_team_cache').upsert({account_id:acc,payload:await packTeamCache(J),version:1,captured_at:new Date().toISOString(),captured_by:DB.profile?.id});if(error)DB.cacheError=error.message;else DB.cacheSavedAt=new Date().toISOString();}
+async function dbSaveTeamCache(acc,J){
+ if(!TEAM_CACHE_ON||!DB.on||!['Admin','RTA'].includes(W.ME.role)||!J.complete||J.partial)return;
+ const user=DB.profile?.id;
+ const task=async()=>{if(!DB.on||DB.profile?.id!==user)return false;
+  const state=DB.teams?.[acc]||{},covered=state.cachedAt&&state.feedAt&&Date.parse(state.cachedAt)>=Date.parse(state.feedAt);
+  DB.cacheErrors=DB.cacheErrors||{};
+  const status=()=>DB.cacheError=Object.entries(DB.cacheErrors).map(([a,m])=>a+': '+m).join('; ');
+  if(covered){delete DB.cacheErrors[acc];status();return true;}
+  const row={account_id:acc,payload:await packTeamCache(J),version:1,captured_at:new Date().toISOString(),captured_by:user};
+  let error;
+  for(let attempt=0;attempt<2;attempt++){if(!DB.on||DB.profile?.id!==user)return false;
+   ({error}=await DB.sb.from('wft_team_cache').upsert(row));if(!error)break;
+   if(attempt===0&&/57014|timeout|timed out|502|503|504/i.test(String(error.code||'')+' '+error.message)){await new Promise(r=>setTimeout(r,350));continue;}break;
+  }
+  if(error)DB.cacheErrors[acc]=error.message;
+  else{delete DB.cacheErrors[acc];DB.cacheSavedAt=row.captured_at;if(DB.teams?.[acc])DB.teams[acc].cachedAt=row.captured_at;}
+  status();return !error;
+ };
+ const pending=(DB.cacheSaveQueue||Promise.resolve()).catch(()=>{}).then(task);DB.cacheSaveQueue=pending;return pending;
+}
 /* keyset paging for tables ordered by id: each page starts after the last id instead of skipping OFFSET rows. Crane's 60-day change
    history (58,521 rows) took 80 s with offsets (later pages ~2 s each) and 16 s this way, live 2026-11-13. Same rows, same order. */
 async function dbReadAfterId(query,maxRows=Infinity){const rows=[];let last=null;for(;;){if(rows.length>=maxRows)return {data:rows,error:null,truncated:true};let q=query();if(last!==null)q=q.gt('id',last);const r=await q.order('id').limit(1000);if(r.error)throw Error(r.error.message);const d=r.data||[];rows.push(...d);if(d.length<1000)return {data:rows,error:null};last=d[d.length-1].id;}}
 async function dbReadAll(query,maxRows=Infinity){const rows=[];for(let offset=0;;offset+=1000){if(offset>=maxRows)return {data:rows,error:null,truncated:true};const r=await query().range(offset,offset+999);if(r.error)throw Error(r.error.message);rows.push(...(r.data||[]));if((r.data||[]).length<1000)return {data:rows,error:null};}}
-/* change history: read without failing the account. Too large (over 60,000 rows in 60 days) or too slow = schedules still load, history
+/* change history: read without failing the account. Too large (over 120,000 rows in 60 days) or too slow = schedules still load, history
    is skipped and NOTHING is re-saved from it (an incomplete read used to make the tool save every original schedule again). */
 async function dbReadChanges(acc,since){
- try{const r=await dbReadAfterId(()=>DB.sb.from('wft_changes').select('*').eq('account_id',acc).gte('d',since),60000);
-  if(r.truncated)throw Error('more than 60,000 change records in 60 days');DB.histWarn=DB.histWarn||{};delete DB.histWarn[acc];return r;}
+ try{const r=await dbReadAfterId(()=>DB.sb.from('wft_changes').select('*').eq('account_id',acc).gte('d',since),120000);
+  if(r.truncated)throw Error('more than 120,000 change records in 60 days');DB.histWarn=DB.histWarn||{};delete DB.histWarn[acc];return r;}
  catch(e){DB.histWarn=DB.histWarn||{};DB.histWarn[acc]=e.message;return {data:[],error:null,failed:true,why:e.message};}
 }
 /* clock-ins one week at a time on the (account_id, d) index. One 62-day read ordered by person took ~55 s for Crane (15,300 rows, 16 offset
