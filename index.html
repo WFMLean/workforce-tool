@@ -5741,10 +5741,12 @@ function feedJ(base, F) {
    complete:Array.isArray(J.requests), partial:false, freshFrom:F ? F.from : null, fullAt:new Date().toISOString() };
 }
 async function dbFeedNow(acc) { const r = await DB.sb.rpc('wft_feed_now', { acc }); return r.error ? 'error: ' + r.error.message : r.data; }
+// Bound initial account loads: each account also reads several history tables.
+async function dbMapAccounts(accs,task){let next=0;await Promise.all(Array.from({length:Math.min(2,accs.length)},async()=>{while(next<accs.length){const acc=accs[next++];await task(acc);}}));}
 async function dbLoadTeams(p) {
  const P=CONN.pilot||{},accs=readAccs().filter(x=>p.scope.includes('all')||p.scope.includes(x));if(!accs.length)return;
  DB.teams=DB.teams||{};accs.forEach(acc=>DB.teams[acc]={st:'loading',at:Date.now(),loaded:false});render();
- await Promise.all(accs.map(async acc=>{const started=Date.now();
+ await dbMapAccounts(accs,async acc=>{const started=Date.now();
   try{
    const [cached,feed]=await Promise.all([TEAM_CACHE_ON?DB.sb.from('wft_team_cache').select('payload,captured_at,version').eq('account_id',acc).maybeSingle():Promise.resolve({data:null}),feedRow(acc,true).catch(e=>{console.warn('shifts feed',e.message);return null;})]);
    if(cached.error)DB.cacheError=cached.error.message;else if(cached.data)cached.data.payload=await unpackTeamCache(cached.data.payload);
@@ -5763,7 +5765,7 @@ async function dbLoadTeams(p) {
    autoClearAttrition(acc);await dbShiftsCheck(acc,J,true);setTimeout(()=>dbSnapshotFacts([acc]),3000);
   }catch(e){DB.teams[acc]={...DB.teams[acc],st:'failed',why:e.message};DB.liveErr=W.ACC[acc].name+': '+e.message;}
   render();
- }));
+ });
 }
 /* every 60 s on schedule, floor and inbox pages: one tiny read of each feed's time; a newer server read is merged and checked */
 let feedPolling=false;
