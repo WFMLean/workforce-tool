@@ -5672,7 +5672,7 @@ async function dbSaveTeamCache(acc,J){
    if(attempt===0&&/57014|timeout|timed out|502|503|504/i.test(String(error.code||'')+' '+error.message)){await new Promise(r=>setTimeout(r,350));continue;}break;
   }
   if(error)DB.cacheErrors[acc]=error.message;
-  else{delete DB.cacheErrors[acc];DB.cacheSavedAt=row.captured_at;if(DB.teams?.[acc]?.feedAt===feedVersion)DB.teams[acc].cachedAt=row.captured_at;}
+  else{delete DB.cacheErrors[acc];DB.cacheSavedAt=row.captured_at;if(DB.teams?.[acc]&&DB.teams[acc].feedAt===feedVersion)DB.teams[acc].cachedAt=row.captured_at;}
   status();return !error;
  };
  const pending=(DB.cacheSaveQueue||Promise.resolve()).catch(()=>{}).then(task);DB.cacheSaveQueue=pending;return pending;
