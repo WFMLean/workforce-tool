@@ -2590,6 +2590,7 @@ function feedMerge(base, F) {
 }
 /* what publishing sends: one request per run of consecutive days for one person (window = those site days, shifts in UTC) */
 function publishPayload(a, dates, teamId) {
+  if(!a||!Array.isArray(dates)||!dates.length||dates.some(d=>typeof d!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d+'T00:00:00Z'))||new Date(d+'T00:00:00Z').toISOString().slice(0,10)!==d))throw Error('No valid schedule dates to publish. Refresh the job and review its dates; nothing was sent.');
   const blocked=[].concat(dates).filter(d=>sched(a,d).rest);if(blocked.length)throw Error('Rest days are protected: '+blocked.join(', ')+'. LSG Off and Mandatory Off are not working shifts and must not be replaced through shift publishing.');
   const ds = [].concat(dates).sort(), utc = (day, min) => new Date(toUtcMs(a, day, min)).toISOString().replace(/\.\d+Z$/, 'Z');   // account (Shifts team) time zone, not the person's site
   const shifts=ds.map(d=>{const s=sched(a,d);if(!s.working||(s.absence&&fullOff(s)))return null;const activities=validateActivities(breaksOf(a,d,s.code),s.code).map(b=>({displayName:b[4],code:b[5],theme:b[6],startDateTime:utc(d,b[0]),endDateTime:utc(d,b[1]),isPaid:b[3]}));return {start:utc(d,s.s),end:utc(d,s.e),notes:shiftLabel(s.code),label:'Working day',theme:shiftTheme(s.theme)||'blue',activities};}).filter(Boolean);
@@ -3660,7 +3661,7 @@ function shiftsReadPill() {
   const ts = W.ACCOUNTS.filter(a => inScope(a.id) && (S.acc === 'all' || a.id === S.acc)).map(a => (DB.teams || {})[a.id] || {});
   const at = ts.map(t => t.feedAt).filter(Boolean).sort()[0], failed = ts.some(t => t.feedOk === false);
   const lbl = scheduleReadBusy ? 'Reading Teams…' : failed ? 'Shifts refresh failed' : at ? 'Shifts ' + feedAge(at) : ts.some(t => t.st === 'loading') ? 'Shifts loading…' : 'Shifts not read';
-  return `<button class="clockpill${failed ? ' warn' : ''}" data-a="scheduleRefresh" ${scheduleReadBusy ? 'disabled' : ''} title="Teams Shifts is read only when someone asks. Click to read ${S.acc === 'all' ? 'every account in view' : esc(W.ACC[S.acc].name)} now (one team at a time; combined accounts can take several minutes)." aria-label="${esc(lbl)}. Refresh from Teams"><span aria-hidden="true">↻</span> ${esc(lbl)}</button>`;
+  return `<button class="clockpill${failed ? ' warn' : ''}" data-a="scheduleRefresh" ${scheduleReadBusy ? 'disabled' : ''} title="Teams Shifts refreshes every two hours through the server queue. Click to read ${S.acc === 'all' ? 'every account in view' : esc(W.ACC[S.acc].name)} now (one team at a time; combined accounts can take several minutes)." aria-label="${esc(lbl)}. Refresh from Teams"><span aria-hidden="true">↻</span> ${esc(lbl)}</button>`;
 }
 const feedAge = t => { const m = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 60000)); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : durL(m) + ' ago'; };
 function scheduleReadStatus() {
@@ -5577,6 +5578,7 @@ async function dbTimeOffJob(j, a) {
   if (error) console.warn('sync job log', error.message);
 }
 async function dbPublishJob(j, a) {
+  if(!a||!Array.isArray(j.dates)||!j.dates.length||j.dates.some(d=>typeof d!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d+'T00:00:00Z'))||new Date(d+'T00:00:00Z').toISOString().slice(0,10)!==d)){j.status='Not sent';j.msg='No valid schedule dates to publish. Refresh and review the job; nothing was sent.';render();return;}
   if((W.ACC[a.acc].sources||[]).length>1&&(!a.shiftsTeamId||a.ambiguousTeam)){j.status='Not sent';j.msg='This person belongs to more than one source team or has no confirmed source. Confirm the Shifts team before sending.';render();return;}
   const held = W.swapHolds(a.id, j.dates);   // publishing replaces the shift (new ID) and would break a pending Teams swap/offer on that day
   if (held.length) { const hd = new Set(held.map(h => h.d)), why = held.map(h => `${fmtS(h.d)} (${h.swap}${h.with ? ' with ' + h.with : ''})`).join(', ');
@@ -5902,7 +5904,7 @@ function flowDiagram() {
   return `<svg viewBox="0 0 980 300" width="100%" role="img" aria-label="Data flow between Microsoft Shifts and Teams, Power Automate, the database and the Workforce Tool">
     <defs>${['in', 'out'].map(d => `<marker id="ah-${d}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="fd-ah-${d}"/></marker>`).join('')}</defs>
     ${box(10, 20, 190, 56, 'Microsoft Shifts', 'shifts · time off · swaps', 'ms')}${box(10, 100, 190, 56, 'Microsoft Teams', 'requests · group chats', 'ms')}${box(10, 180, 190, 56, 'SharePoint', 'roster Excel', 'ms')}${box(10, 252, 190, 40, 'ACD / time clock', 'logins', 'ms')}
-    ${box(290, 40, 200, 64, 'Power Automate · READ', 'Teams reader · on request', 'pa')}${box(290, 196, 200, 64, 'Power Automate · OUT', '“Crane PTO to Shifts” · HTTP trigger', 'pa')}
+    ${box(290, 40, 200, 64, 'Power Automate · READ', 'Teams reader · every 2 h + on request', 'pa')}${box(290, 196, 200, 64, 'Power Automate · OUT', '“Crane PTO to Shifts” · HTTP trigger', 'pa')}
     ${box(580, 110, 170, 80, 'Supabase database', 'snapshots · schedule changes', 'db')}${box(820, 110, 150, 80, 'Workforce Tool', 'this app', 'app')}
     ${arr(200, 48, 288, 64, '', 'in')}${arr(200, 128, 288, 80, '', 'in')}${arr(200, 208, 288, 100, '', 'in')}${arr(200, 272, 288, 104, '', 'in')}
     ${arr(490, 72, 578, 130, 'writes', 'in')}${arr(750, 140, 818, 140, 'reads', 'in')}
@@ -5950,7 +5952,7 @@ function connStatusPanel() {
     ['Database', DB.on ? 'ok' : 'bad', DB.on ? 'Signed in to the Workforce Tool database.' : 'Not connected. Sign in again; if it persists, check the database link below.'],
     ['Shifts reader link (used by the server)', !C.readUrl ? 'bad' : failRead.length ? 'bad' : 'configured', !C.readUrl ? 'No reader link. Paste it in Receiving from Shifts below.' : `${accs.length} account${accs.length === 1 ? '' : 's'} read from Shifts${okRead.length < accs.length ? ` · ${okRead.length} loaded so far` : ''}${failRead.length ? ' · failed: ' + failRead.map(a => W.ACC[a].name + ' (' + ((T[a] || {}).why || '') + ')').join(', ') : ''}.`],
     ['Server reads Shifts (on Refresh from Teams)', DB.feedRows === undefined ? 'warn' : !feed.length ? 'warn' : feed.some(f => !f.ok) || feedMissing.length ? 'warn' : fresh.length<accs.length ? 'saved' : 'ok',
-      DB.feedRows === undefined ? 'Checking…' : DB.feedErr ? 'Not readable: ' + DB.feedErr : 'Reads run only when requested. Last saved result: ' + feed.map(f => `${(W.ACC[f.account_id] || { name:f.account_id }).name} ${f.ok ? ago(f.read_at) : 'failed: ' + (f.error || '')}`).join(' · ') + (feedMissing.length ? ' · not read yet: ' + feedMissing.map(a => W.ACC[a].name).join(', ') + ' (use Refresh for that account)' : '')],
+      DB.feedRows === undefined ? 'Checking…' : DB.feedErr ? 'Not readable: ' + DB.feedErr : 'Schedule reads queue every two hours and on request. Time Clock attendance requires a separate source. Last saved result: ' + feed.map(f => `${(W.ACC[f.account_id] || { name:f.account_id }).name} ${f.ok ? ago(f.read_at) : 'failed: ' + (f.error || '')}`).join(' · ') + (feedMissing.length ? ' · not read yet: ' + feedMissing.map(a => W.ACC[a].name).join(', ') + ' (use Refresh for that account)' : '')],
     ['Publishing to Shifts', !C.pubUrl ? 'bad' : (P.accounts || []).some(a => W.ACC[a] && !sendState(a).team) ? 'warn' : (P.accounts || []).length ? 'configured' : 'off', !C.pubUrl ? 'No publishing link. Paste it in Sending to Shifts below.' : (P.accounts || []).length ? 'Sending enabled for ' + P.accounts.filter(a => W.ACC[a]).map(a => { const x = sendState(a); return W.ACC[a].name + (!x.team ? ' (no Shifts team)' : x.mode === 'preview' ? ' (preview only)' : ''); }).join(', ') + '.' + (W.ACCOUNTS.some(a => !P.accounts.includes(a.id)) ? ' Not sending: ' + W.ACCOUNTS.filter(a => !P.accounts.includes(a.id)).map(a => a.name).join(', ') + '.' : '') : 'Link set, but no account publishes yet. Tick accounts in the controls below.'],
     ['Publishing job history', failed?'warn':busy?'warn':confirmed?'ok':'configured', `${failed} failed · ${busy} queued/sending · ${confirmed} confirmed in the loaded history. Review Tool settings for each job; enabled sending does not prove every update reached Teams.`],
     ['Time off to Shifts (PTO flow)', C.flowUrl ? 'configured' : 'warn', C.flowUrl ? 'Leave flow link is configured. A saved link alone does not verify delivery.' : 'No PTO flow link: leave stays in the tool only.'],
