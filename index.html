@@ -2476,7 +2476,7 @@ function loadLiveTeam(accId, J, opt = {}) {
       pat: [{ from: ANCHOR, p: 'NONE', off: 0 }], cap: { codes: { ...(codes[id] || {}) }, themes:Object.fromEntries(Object.entries(imported[id]||{}).map(([d,x])=>[d,x.main.parts.find(p=>p.theme)?.theme||''])), first, last, weekEnd: last, stop: true }, lateP: 0, absP: 0, real: true, live: true, fromShifts: true, notInShifts: false, rosterRow: null };
     AG.push(a); AGI[a.id] = a; range(first, last).forEach(d => ensurePlan(a, d, 'Captured from Shifts')); });
   Object.entries(imported).forEach(([id,byD])=>Object.entries(byD).forEach(([d,x])=>{const o=OV[kOf(id,d)]=OV[kOf(id,d)]||{};
-    o.shiftTheme=x.main.parts.find(p=>p.theme)?.theme||'';o.breaks=x.main.parts.flatMap(p=>p.activities||[]);o.breaksFor=codes[id][d];o.breaksSrc='Shifts';o.remoteOT=x.main.ot;o.remoteExtra=x.others;
+    o.shiftTheme=x.main.parts.find(p=>p.theme)?.theme||'';if(o.fromShifts||!o.at){const note=x.main.parts.map(p=>p.notes||'').filter(Boolean).join(' · ');if(note)o.shiftNote=note;else delete o.shiftNote;}o.breaks=x.main.parts.flatMap(p=>p.activities||[]);o.breaksFor=codes[id][d];o.breaksSrc='Shifts';o.remoteOT=x.main.ot;o.remoteExtra=x.others;
   }));
   Object.entries(tags).forEach(([k,t])=>{if(!t.rest&&!t.absence)return;const o=OV[k]=OV[k]||{};
     if(t.theme)o.shiftTheme=t.theme;
@@ -2632,7 +2632,7 @@ function shiftsCheck(accId, J, opt = {}) {
     if (!tw && s.rest && (OV[kOf(a.id, d)] || {}).restSrc === 'Shifts') { st.match++; return; }   // a rest day in Shifts = the shift plus rest time off; the tool shows it off
     const type = sh.length > 1 ? 'dup' : tw && !sh.length ? 'missing' : !tw ? 'extra' : sh[0].s === s.s && sh[0].e === s.e ? ((sh[0].theme&&sh[0].theme!==s.theme) || sh[0].activities !== null && JSON.stringify(activityRows(breaksOf(a,d,s.code))) !== JSON.stringify(activityRows(sh[0].activities)) ? 'activities' : 'match') : 'time';
     st[type]++; if (type === 'match') return; st.people.add(a.id);
-    const k = kOf(a.id, d), o = OV[k] || {}, edited = 'code' in o || !!o.absence || ('breaks' in o && o.breaksSrc !== 'Shifts') || !!o.shiftNote,   // activities copied from Shifts by the read are not a tool edit (2026-11-03: a Teams change between loads read as 'tool is newer')
+    const k = kOf(a.id, d), o = OV[k] || {}, edited = 'code' in o || !!o.absence || ('breaks' in o && o.breaksSrc !== 'Shifts') || !!o.shiftNote && !o.fromShifts && !!o.at,   // activities copied from Shifts by the read are not a tool edit (2026-11-03: a Teams change between loads read as 'tool is newer')
       pub = PUBOK[k] || 0;
     let side = type === 'dup' ? 'tool' : !edited ? 'shifts' : pub && pub > (o.at || 0) ? 'shifts' : 'tool';
     if (s.absence || type === 'dup') side = 'review';
