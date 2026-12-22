@@ -2220,6 +2220,8 @@ function enrichFromRoster(accId) {
     used.add(r); st.matched++; if (!exact) st.fuzzy++;
     Object.assign(a, { email: r.email || a.email, tl: r.tl || a.tl, teamLead: r.teamLead || '', ssup: r.ssup || '', mgr: r.mgr || '', sup: r.sup, site: r.site, division: r.division, station: rosterStation(r), position: r.position, hcStatus: r.hcStatus, rosterMissing: false, rosterRow: r });
     if (r.hcStatus === 'Termed') { if (!a.termed) audit('Roster', 'Marked inactive', a.name, 'Active', 'Termed on roster', 'Removed from ABS, adherence, coverage and schedule; flagged until removed from Shifts', SYSTEM); a.termed = true; a.inactive = true; a.inactiveWhy = 'Termed on the master roster'; st.termedScheduled.push(a.name); }
+    else if ([r.hcStatus,r.status].some(v=>/^(loa|leave of absence|long[- ]term leave)$/i.test(String(v||'').trim()))) { a.termed=false; a.inactive=true; a.inactiveWhy='Long-term leave on the master roster'; }
+    else if (a.inactiveWhy==='Long-term leave on the master roster') { a.inactive=false; a.inactiveWhy=''; }
   });
   R.rows.filter(r => r.hcStatus === 'In HC' && !used.has(r)).forEach(r => st.notInShifts.push({ name: r.name, site: r.site, division: r.division }));
   /* roster is the headcount source: people In HC but not in Shifts still count, with no schedule (Schedule audit flags them) */
