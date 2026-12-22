@@ -1,0 +1,15 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const html=fs.readFileSync(process.argv[2]||(fs.existsSync('deploy/index.html')?'deploy/index.html':'index.html'),'utf8');
+const c={console,Date,Intl,setTimeout:()=>0,clearTimeout};c.window=c;vm.createContext(c);vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],c);const W=c.WF;
+const members=[['missing','Missing Employee'],['working','Working Employee'],['rest','Rest Employee']].map(([id,name])=>({id,name,mail:id+'@example.invalid'}));
+W.loadLiveTeam('CRN',{from:'2026-12-20T00:00:00Z',to:'2027-01-04T00:00:00Z',members,groups:[{id:'g',name:'EU - MNL',active:true,userIds:members.map(m=>m.id)}],shifts:[{id:'sh',userId:'working',groupId:'g',start:'2026-12-21T13:00:00Z',end:'2026-12-21T22:00:00Z',notes:'Approved schedule',label:'Working day',theme:'blue',shared:true,activities:[]}],timeOff:[],reasons:[],requests:[],swaps:[],offers:[]});
+W.publishDraft([{id:'rest',d:'2026-12-21',code:'OFF',tag:'OFF'}],'Explicit rest');
+Object.assign(c,{W,S:{from:'2026-12-21',lob:W.AGI.missing.key,acc:'CRN'},TODAY:'2026-12-22',range:W.range,addD:W.addD,dow:W.dow,esc:W.esc,fmtS:W.fmtS,fmtD:W.fmtD,initials:W.initials,weekStart:W.weekStart,lobOk:l=>l.acc==='CRN',lobName:k=>W.LOB[k]?.name||k,bySite:(ls,f)=>ls.map(f).join(''),otTag:()=>'',cellTitle:s=>W.shiftLabel(s.code),abTag:r=>'<span>'+W.esc(r)+'</span>',isAdmin:()=>true,scheduleReadStatus:()=>''});
+const start=html.indexOf('function pSchedule()'),end=html.indexOf('\n/* the tool reads Shifts only',start);vm.runInContext('const days14=()=>range(S.from,addD(S.from,13));\n'+html.slice(start,end),c);
+const view=c.pSchedule(),row=name=>view.split('<tr>').find(s=>s.includes(name)).split('</tr>')[0];
+assert.match(row('Missing Employee'),/No saved schedule; not a confirmed rest day/,'missing cells must be explicitly unknown');
+assert.match(row('Missing Employee'),/Wk 1: <b>0<\/b>.*7 no schedule/,'unknown days must not count as seven off days');
+assert.match(row('Working Employee'),/Individual shifts/,'a real schedule without a recurring pattern is not labelled No schedule');
+assert.match(row('Working Employee'),/8–17/,'confirmed working hours remain visible');
+assert.match(row('Rest Employee'),/Wk 1: <b>1<\/b>/,'explicit Off still counts as a confirmed off day');
+console.log('PASS schedule view distinguishes unknown days, explicit Off and individual working shifts');
