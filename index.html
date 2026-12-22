@@ -820,7 +820,7 @@ function baseCode(a, d) {
   if (d > PUB.until && PUB.auto && p.from <= PUB.until) return baseCode(a, addD(d, -7 * Math.ceil(diffD(PUB.until, d) / 7)));
   const P = PATTERNS[p.p]; return P.w.length === 7 ? P.w[dow(d)] : P.w[weekOf(a, d) * 7 + dow(d)];
 }
-function scheduleKnown(a,d){const s=sched(a,d),o=OV[kOf(a.id,d)]||{};return o.known===true||Object.prototype.hasOwnProperty.call(o,'code')||s.working||!!s.rest||!a.real||patOn(a,d).p!=='NONE'||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));}
+function scheduleKnown(a,d){const s=sched(a,d),o=OV[kOf(a.id,d)]||{};if(!s.working&&o.known===false&&!s.rest&&!s.absence)return false;return o.known===true||Object.prototype.hasOwnProperty.call(o,'code')||s.working||!!s.rest||!a.real||patOn(a,d).p!=='NONE'||!!(a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,d));}
 function validateAbsenceWindow(win,code,rows=[]){if(win==null)return null;const sh=SHIFTS[code];if(code==='OFF'||!Array.isArray(win)||win.length!==2||!win.every(Number.isInteger)||win[0]<sh.s||win[1]>sh.e||win[1]<=win[0])throw Error('Time off must be inside the scheduled shift, with a valid start and end.');if(win[0]===sh.s&&win[1]===sh.e)throw Error('Use Whole day for time off covering the entire shift.');if(rows.some(r=>r[0]<win[1]&&r[1]>win[0]))throw Error('Time off overlaps a break or activity. Adjust those activities first.');return win.slice();}
 const absenceMinutes=s=>s.absence?.win?s.absence.win.reduce((n,w)=>n+Math.max(0,Math.min(s.e,w[1])-Math.max(s.s,w[0])),0):s.absence?Math.max(0,s.e-s.s):0;
 /* Teams scheduleEntityTheme identifiers are retained end to end; hex colours provide local display swatches. */
@@ -1306,6 +1306,7 @@ function cellText(s) { return s.working ? (s.absence ? `${s.absence.reason} (${s
 function editCell(id, d, ch) {
   const a = AGI[id], before = sched(a, d), o = OV[kOf(id, d)] || (OV[kOf(id, d)] = {});
   if (ch.custom) ch.code = saveTemplate(ch.custom.s, ch.custom.e);
+  if ('code' in ch && !ch.fromShifts) o.known = true;
   if ('code' in ch) { if (ch.code === baseCode(a, d)) delete o.code; else o.code = ch.code; }
   if ('absence' in ch) { if (ch.absence) o.absence = { reason: ch.absence.reason, remark: ch.absence.remark || '', source: 'Manual · ' + ME.name, by: ME.name, at: stamp() }; else delete o.absence; }
   if ('rest' in ch) { if(ch.rest)o.rest=ch.rest;else delete o.rest; }
@@ -2643,6 +2644,7 @@ function shiftsCheck(accId, J, opt = {}) {
 }
 function adoptShifts(r) {          // make the tool match Shifts for one row (no publish back), logged as changed in Shifts
   const s = sched(r.a, r.d), sh = r.shifts[0];
+  const state = OV[kOf(r.a.id, r.d)] || (OV[kOf(r.a.id, r.d)] = {}); state.known = !!sh;
   const ch = { code: sh ? ensureTemplate(sh.s, sh.e, 'Shifts') : 'OFF', reason: 'Changed directly in Shifts', fromShifts: true };
   if (sh && sh.activities !== null) ch.breaks = sh.activities;
   if (!sh) ch.breaks = [];
@@ -2721,7 +2723,7 @@ function applySavedDays(rows) {
   (rows || []).forEach(r => { const a = AGI[r.person_id]; if (!a) return; const o = OV[kOf(a.id, r.d)] = OV[kOf(a.id, r.d)] || {};
     if(r.updated_by==='Shifts'&&a.cap&&Object.prototype.hasOwnProperty.call(a.cap.codes,r.d)&&(!r.absence_reason||r.absence_source==='Shifts'||RCFG[r.absence_reason]?.rest)){n++;return;}
     /* a row copied from Shifts is an older copy: its leave must not undo the time off this read just took from Shifts (vacation entered after the copy was saved) */
-    if(r.updated_by!=='Shifts')o.known=true;if(shiftTheme(r.shift_theme))o.shiftTheme=shiftTheme(r.shift_theme);
+    o.known=r.updated_by!=='Shifts'||!r.off||!!r.absence_reason;if(shiftTheme(r.shift_theme))o.shiftTheme=shiftTheme(r.shift_theme);
     const tag = r.updated_by === 'Shifts' && (!r.absence_reason || r.absence_source === 'Shifts') ? { rest:o.restSrc === 'Shifts' ? o.rest : '', restStart:o.restStart, restEnd:o.restEnd, absence:o.absence && o.absence.source === 'Shifts' ? o.absence : null } : null;
     if (r.off) {o.code = 'OFF';o.restStart=r.start_min??undefined;o.restEnd=r.end_min??undefined;} else if (r.start_min != null && r.end_min != null) o.code = ensureTemplate(r.start_min, r.end_min, 'Workforce Tool');
     if (o.code === baseCode(a, r.d)) delete o.code;
