@@ -2735,7 +2735,7 @@ function applySavedDays(rows) {
       // Shifts copy turn the fresh source shift + medical/other leave into Off.
       const fresh=baseCode(a,r.d);if(r.off && fresh!=='OFF'){o.code=fresh;delete o.rest;}
     } else if (o.absence && o.absence.source === 'Shifts') delete o.absence; }
-    if (r.remark) o.remark = r.remark; if (r.breaks) { o.breaks = r.breaks; o.breaksFor = o.code || baseCode(a, r.d); if (r.updated_by === 'Shifts') o.breaksSrc = 'Shifts'; else delete o.breaksSrc; } o.fromShifts = r.updated_by === 'Shifts'; o.at = o.fromShifts ? 0 : Date.parse(r.updated_at) || 0; if(o.fromShifts) PUBOK[kOf(a.id,r.d)] = Date.now(); n++; });
+    if (r.remark) o.remark = r.remark; if (r.breaks) { o.breaks = r.breaks; o.breaksFor = o.code || baseCode(a, r.d); if (r.updated_by === 'Shifts') o.breaksSrc = 'Shifts'; else delete o.breaksSrc; } o.fromShifts = r.updated_by === 'Shifts'; o.at = o.fromShifts ? 0 : Date.parse(r.updated_at) || 0; if(o.fromShifts) PUBOK[kOf(a.id,r.d)] = Date.parse(r.updated_at) || 0; n++; });
   emit(); return n;
 }
 const chgSig = c => [c.at, c.by, c.kind, c.before, c.after, c.reason, c.remark].join('\u0001');
@@ -5849,7 +5849,9 @@ async function dbShiftsCheck(accId, J, auto = true, bg = false) {
   else DB.swaps[accId] = { ...(DB.swaps[accId] || {}), err:J.swapError || 'Teams swap reader is not configured', at:new Date().toLocaleTimeString() };
   const opt = { site, from:TODAY, to:W.addD(TODAY, 34) };   // past days are history: the tool never sends them
   const took = [], drafted = r => typeof B !== 'undefined' && (B.draft[r.k] !== undefined || B.brk[r.k] !== undefined);
-  const take = rows => rows.filter(r => r.side === 'shifts' && !drafted(r)).forEach(r => { if (W.adoptShifts(r)) took.push({ name:r.a.name, d:r.d, from:r.tool, to:r.shiftsLbl }); });
+  // A cached or failed refresh is not evidence that a later verified shift was removed.
+  const sourceReadAt = Date.parse((DB.teams?.[accId] || {}).feedAt || J.sourceReadAt || '');
+  const take = rows => rows.filter(r => r.side === 'shifts' && !drafted(r) && !J.partial && J.complete !== false && (!r.pubAt || Number.isFinite(sourceReadAt) && sourceReadAt > r.pubAt)).forEach(r => { if (W.adoptShifts(r)) took.push({ name:r.a.name, d:r.d, from:r.tool, to:r.shiftsLbl }); });
   /* past days still follow Shifts when Shifts is newer (a swap approved in Teams after the tool copied the day, a manager's fix): only the
      last 2 weeks and only days this read covered fresh (J.freshFrom = first fresh read instant, not snapshot history; a day counts once it starts inside the read). Nothing is sent. */
   if (auto && J.freshFrom) { const [fd, fm] = W.toZoneLocal(accId, J.freshFrom), pf = [W.addD(TODAY, -14), fm ? W.addD(fd, 1) : fd].sort()[1], pt = W.addD(TODAY, -1);
