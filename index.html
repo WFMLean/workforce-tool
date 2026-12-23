@@ -3673,7 +3673,7 @@ function scheduleReadStatus() {
  const st=accs.map(a=>({a,t:(DB.teams||{})[a.id]||{},pend:((W.SCHK[a.id]||{}).rows||[]).filter(r=>r.side!=='shifts').length}));
  const rev=x=>x.pend?` · <b>${x.pend} to review</b>`:'',old=x=>x.t.feedAt&&Date.now()-Date.parse(x.t.feedAt)>30*60000;
  const ok=st.filter(x=>x.t.feedAt&&x.t.feedOk),late=st.filter(x=>x.t.feedOk===false),none=st.filter(x=>!x.t.feedAt&&x.t.feedOk!==false);
- const mode=DB.on?'Teams Shifts is read when someone presses Refresh from Teams':'Sample data';
+ const mode=DB.on?'Teams Shifts refreshes automatically every two hours':'Sample data';
  return `<section class="srcbar" title="The saved original schedule is kept separately. Unsent tool changes are never overwritten by a Teams read."><span><b>Current schedule</b> · ${mode}</span>`
   +(DB.on&&ok.length?`<span>Read: ${ok.map(x=>`${esc(x.a.name)} ${feedAge(x.t.feedAt)}${rev(x)}`).join(', ')}</span>`:'')
   +late.map(x=>`<span><span class="pill warn">Last read failed</span> ${esc(x.a.name)}: ${x.t.feedAt?'showing the read from '+feedAge(x.t.feedAt):'no successful snapshot yet'}${x.t.feedErr?' · '+esc(x.t.feedErr):''}${rev(x)}</span>`).join('')
