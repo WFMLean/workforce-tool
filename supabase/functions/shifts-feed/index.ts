@@ -2,8 +2,9 @@
 // Called by the scheduled pg_cron queue (wft_feed_tick) and by the tool's Refresh button (wft_feed_now). Since 2026-11-16 this is the
 // tool's ONLY Shifts reader. Reads Teams Shifts through the existing Power Automate reader flow (link stored in wft_settings 'readUrl') and
 // saves a fresh snapshot in wft_shifts_feed. Read-only towards Shifts.
-// Window: 7 days back → 36 days ahead in 6 weekly reads (the reader only returns shifts that END inside a window, so windows
-// overlap by a day and shifts are de-duplicated by id). All reads run at once. Limit 150 s, reads stop at 135 s.
+// Window: 7 days back → 36 days ahead. Prefer one paginated read per source/checkpoint.
+// If it reaches the 5,000-item safety ceiling, subdivide with one-day overlaps and deduplicate IDs.
+// Never save a capped or incomplete schedule. Limit 150 s; reads stop at 135 s.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -76,13 +77,13 @@ Deno.serve(async (req) => {
   const url=(st?.value as {url?:string}|null)?.url;
   if(!acc.team_id)return fail('No source team id',400);
   if(!url)return fail('No reader connection configured',400);
-  let callNumber=0,activeReads=0,nextReadAt=0,scheduleFailed=false;const readers:Array<()=>void>=[];const maxReads=work.sources.length>1?1:2; // keep connector bursts bounded, especially during schedule publishing
+  let callNumber=0,activeReads=0,nextReadAt=0,scheduleFailed=false;const readers:Array<()=>void>=[];const maxReads=1; // keep connector bursts bounded, especially during schedule publishing
   const tracked=async(body:Record<string,unknown>,deadline:number)=>{
    if(activeReads>=maxReads)await new Promise<void>(resolve=>readers.push(resolve));activeReads++;
    try{if(scheduleFailed)throw new Error('Earlier schedule slice failed; checkpoint retry required');const slot=Math.max(Date.now(),nextReadAt);nextReadAt=slot+6000; if(slot>deadline-1000)throw new Error('Reader deadline reached before paced call'); if(slot>Date.now())await new Promise(resolve=>setTimeout(resolve,slot-Date.now())); if(Date.now()>deadline-1000)throw new Error('Reader deadline reached before queued call');
    const action=String(body.action)+(body.action==='readteam'? ' week '+(++callNumber):'');const started=Date.now();
    await event(action,'Started');
-   try{const result=await reader(url,{...body,runId:work.run_id,accountId:account},Number.isInteger(source.windowIndex)?Math.min(deadline,Date.now()+45000):deadline);await event(action,'Succeeded',Date.now()-started,(result.shifts||result.requests||result.swaps||[]).length);return result;}
+   try{const result=await reader(url,{...body,runId:work.run_id,accountId:account},Math.min(deadline,Date.now()+45000));await event(action,'Succeeded',Date.now()-started,(result.shifts||result.requests||result.swaps||[]).length);return result;}
    catch(e){if(body.action==='readteam')scheduleFailed=true;await event(action,'Failed',Date.now()-started,undefined,safeError(e));throw e;}
    }finally{activeReads--;readers.shift()?.();}
   };
@@ -92,13 +93,24 @@ Deno.serve(async (req) => {
     const start = Date.UTC(new Date(work.started_at).getUTCFullYear(), new Date(work.started_at).getUTCMonth(), new Date(work.started_at).getUTCDate()) - 7 * DAY;
     const checkpoint=Number.isInteger(source.windowIndex);
     const base=start+(checkpoint?source.windowIndex*7:0)*DAY;
-    const wins = checkpoint ? [0,1,2,3,4,5,6].map(d=>[base+d*DAY,base+(d+2)*DAY]) : [0,7,14,21,28,35].map(d=>[start+d*DAY,start+(d+8)*DAY]);   // 8-day windows, 1 day overlap
-    // Crane is checkpointed by week: seven <=2-day reads with one-day overlaps.
-    // Names already arrive with team members; skip optional per-profile lookups.
-    // Never save a partial schedule as a complete live snapshot.
+    // Complete paginated reads avoid repeating groups, members and reasons for every date slice.
+    // Both Shifts connector list actions must retain Pagination On / threshold 5000.
+    let wins = [[base,base+(checkpoint?8:43)*DAY]];
     const deadline = t0 + 135_000;
+    const capped=(p:any)=>(p.shifts||[]).length>=5000||(p.timeOff||[]).length>=5000;
+    const schedules=async()=>{
+      const read=([a,b]:number[])=>tracked({action:"readteam",teamId:acc.team_id,winFrom:iso(a),winTo:iso(b),names:false},deadline);
+      let parts=await Promise.all(wins.map(read));
+      if(parts.some(capped)){
+        wins=checkpoint?[0,1,2,3,4,5,6].map(d=>[base+d*DAY,base+(d+2)*DAY]):[0,7,14,21,28,35].map(d=>[start+d*DAY,start+(d+8)*DAY]);
+        await event('Pagination','Subdividing',undefined,undefined,'Complete-page ceiling reached; retrying bounded date slices');
+        parts=await Promise.all(wins.map(read));
+      }
+      if(parts.some(capped))throw new Error('a bounded read hit the 5,000-item limit; snapshot refused');
+      return parts;
+    };
     const [parts, reqs, swaps] = await Promise.all([
-      Promise.all(wins.map(([a, b], i) => tracked({ action: "readteam", teamId: acc.team_id, winFrom: iso(a), winTo: iso(b), names: checkpoint ? false : i === 0 }, deadline))),
+      schedules(),
       (!checkpoint||source.windowIndex===0 ? tracked({ action: "readrequests", teamId: acc.team_id }, deadline).catch((e) => ({ error: safeError(e) })) : Promise.resolve({requests:[]})),
       (!checkpoint||source.windowIndex===0 ? tracked({ action: "readswaps", teamId: acc.team_id }, deadline).catch((e) => ({ error: safeError(e) })) : Promise.resolve({swaps:[],offers:[]})),
     ]);
