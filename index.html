@@ -5173,10 +5173,38 @@ const DB = { sb:null, key:'', on:false, profile:null, q:[], users:null, flushing
 /* password reset: the emailed link comes back with #...type=recovery; show "Set a new password" instead of signing straight in */
 const RECOVERY = (() => { const h = location.hash || ''; return { on:/type=recovery/.test(h), err:(h.match(/error_description=([^&]+)/) || [])[1] }; })();
 if (RECOVERY.on) S.recovery = true; if (RECOVERY.err) S.lgErr = decodeURIComponent(RECOVERY.err.replace(/\+/g, ' '));
+// Retry a rejected data request once after the same user's session is renewed.
+// A 401 is rejected before a database write; network errors and RLS denials are never replayed.
+let dbRefreshingSession = null;
+function dbRefreshSessionOnce() {
+  if (!dbRefreshingSession) {
+    const client = DB.sb;
+    dbRefreshingSession = Promise.resolve().then(() => client.auth.refreshSession())
+      .finally(() => { dbRefreshingSession = null; });
+  }
+  return dbRefreshingSession;
+}
+async function dbAuthenticatedFetch(input, init) {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url, CONN.dbUrl);
+  const base = new URL(CONN.dbUrl);
+  if (url.origin !== base.origin || !/^\/(rest|functions)\/v1\//.test(url.pathname)) return fetch(input, init);
+  const request = new Request(input, init), replay = request.clone(), user = DB.profile?.id;
+  const response = await fetch(request);
+  if (response.status !== 401 || !DB.sb || !user) return response;
+  const failure = await response.clone().json().catch(() => ({}));
+  if (!/^PGRST30[13]$/.test(failure.code || '') && !/jwt.*(expired|invalid)|(expired|invalid).*jwt/i.test(failure.message || '')) return response;
+  let result;
+  try { result = await dbRefreshSessionOnce(); } catch (_) { return response; }
+  const session = result.data?.session;
+  if (result.error || !session?.access_token || (user && (DB.profile?.id !== user || session.user?.id !== user))) return response;
+  const headers = new Headers(replay.headers);
+  headers.set('Authorization', 'Bearer ' + session.access_token);
+  return fetch(new Request(replay, { headers }));
+}
 function dbClient() {
   if (DEV) return null; // localhost demo stays isolated even with the deployed database config
   if (!window.supabase || !CONN.dbUrl || !CONN.dbKey) return null;
-  if (!DB.sb || DB.key !== CONN.dbKey + CONN.dbUrl) { DB.sb = supabase.createClient(CONN.dbUrl.replace(/\/+$/, ''), CONN.dbKey, { auth:{ persistSession:true, storageKey:'wft-auth', autoRefreshToken:true } }); DB.key = CONN.dbKey + CONN.dbUrl;
+  if (!DB.sb || DB.key !== CONN.dbKey + CONN.dbUrl) { DB.sb = supabase.createClient(CONN.dbUrl.replace(/\/+$/, ''), CONN.dbKey, { auth:{ persistSession:true, storageKey:'wft-auth', autoRefreshToken:true }, global:{ fetch:dbAuthenticatedFetch } }); DB.key = CONN.dbKey + CONN.dbUrl;
     DB.sb.auth.onAuthStateChange(ev => { if (ev === 'PASSWORD_RECOVERY') { S.recovery = true; S.auth = false; render(); }
       if (ev === 'SIGNED_OUT' && S.auth && !S.leaving) { const n = dbPending(); dbKeepOutbox(); DB.on = false; S.auth = false;
         S.lgErr = 'Your sign-in expired. Sign in again to continue' + (n ? ` · ${n} unsaved change${n === 1 ? ' is' : 's are'} kept on this computer and will be saved after you sign in.` : '.'); render(); } }); }
